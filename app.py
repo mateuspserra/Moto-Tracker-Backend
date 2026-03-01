@@ -67,6 +67,20 @@ def admin_required(f):
         return f(*args, **kwargs)
     return decorated
 
+def pro_required(f):
+    """Bloqueia endpoint para usuários sem plano Pro ativo."""
+    from functools import wraps
+    @wraps(f)
+    def decorated(*args, **kwargs):
+        user = current_user()
+        if not user:
+            return jsonify({'error': 'Não autenticado'}), 401
+        sub = user.subscription
+        if not sub or not sub.is_pro:
+            return jsonify({'error': 'Recurso disponível apenas no plano Pro', 'upgrade': True}), 403
+        return f(*args, **kwargs)
+    return decorated
+
 # ── Autenticação ───────────────────────────────────────────────────────────────
 @app.before_request
 def check_auth():
@@ -170,7 +184,17 @@ def api_me():
     user = current_user()
     if not user:
         return jsonify({'error': 'não autenticado'}), 401
-    return jsonify(user.to_dict())
+    data = user.to_dict()
+    # Inclui info do plano
+    from models import Subscription
+    sub = user.subscription
+    if not sub:
+        sub = Subscription(user_id=user.id, plan='free', status='free')
+        db.session.add(sub)
+        db.session.commit()
+    data['subscription'] = sub.to_dict()
+    data['trial_days'] = TRIAL_DAYS
+    return jsonify(data)
 
 # ── API Admin: lista todos usuários ───────────────────────────────────────────
 @app.route('/api/admin/users')
@@ -234,13 +258,15 @@ def admin_page():
     return render_template('admin.html', users=users, current=user)
 
 # ── Blueprints ─────────────────────────────────────────────────────────────────
-from routes.entries import entries_bp
-from routes.parts   import parts_bp
-from routes.gastos  import gastos_bp
+from routes.entries      import entries_bp
+from routes.parts        import parts_bp
+from routes.gastos       import gastos_bp
+from routes.subscription import subscription_bp
 
-app.register_blueprint(entries_bp, url_prefix='/api/entries')
-app.register_blueprint(parts_bp,   url_prefix='/api/parts')
-app.register_blueprint(gastos_bp,  url_prefix='/api/gastos')
+app.register_blueprint(entries_bp,      url_prefix='/api/entries')
+app.register_blueprint(parts_bp,        url_prefix='/api/parts')
+app.register_blueprint(gastos_bp,       url_prefix='/api/gastos')
+app.register_blueprint(subscription_bp)
 
 # ── Criar tabelas ──────────────────────────────────────────────────────────────
 with app.app_context():

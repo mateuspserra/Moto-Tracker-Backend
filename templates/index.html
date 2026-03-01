@@ -22,6 +22,7 @@
     <div class="sidebar-name" id="sidebarName">—</div>
     <div class="sidebar-email" id="sidebarEmail">—</div>
     <div class="sidebar-badge" id="sidebarBadge" style="display:none">⭐ Admin</div>
+    <div class="sidebar-plan-badge" id="sidebarPlanBadge"></div>
   </div>
   <div class="sidebar-body">
     <div class="sidebar-section">Conta</div>
@@ -29,6 +30,11 @@
       <span class="si-icon">👑</span>
       <span class="si-text">Painel Admin</span>
       <span class="si-badge">Admin</span>
+    </a>
+    <div class="sidebar-divider"></div>
+    <a class="sidebar-item" id="sidebarAssinarLink" href="/assinar">
+      <span class="si-icon">⭐</span>
+      <span class="si-text">Plano Pro</span>
     </a>
     <div class="sidebar-divider"></div>
     <button class="sidebar-item danger" onclick="window.location='/logout'">
@@ -62,6 +68,9 @@
     <span class="date-label">Hoje</span>
     <span class="date-value" id="todayLabel"></span>
   </div>
+
+  <!-- Banner de trial — aparece durante os 7 dias gratuitos -->
+  <div id="trialBanner"></div>
 
   <div class="section-title">Hoje</div>
   <div class="summary-grid">
@@ -526,6 +535,32 @@
   </button>
 </nav>
 
+
+
+<!-- ══════════════════════════════════════════
+     MODAL: PRO WALL
+     Aparece quando usuário free tenta acessar
+     funcionalidade paga.
+     ══════════════════════════════════════════ -->
+<div class="pro-wall-overlay" id="proWallOverlay">
+  <div class="pro-wall-box">
+    <div class="pw-star">⭐</div>
+    <div class="pw-title">Recurso Pro</div>
+    <div class="pw-desc">
+      Este recurso faz parte do plano Pro.<br>
+      Tenha acesso completo ao Moto Tracker por apenas:
+    </div>
+    <div class="pw-price">R$ 12,90 <span>/mês</span></div>
+    <div class="pw-features">
+      <div class="pw-feature">Relatórios semanal e mensal</div>
+      <div class="pw-feature">Gráficos de desempenho</div>
+      <div class="pw-feature">Controle de manutenção</div>
+      <div class="pw-feature">Controle de gastos de gasolina</div>
+    </div>
+    <button class="pw-btn" onclick="window.location='/assinar'">VER PLANOS E ASSINAR</button>
+    <button class="pw-cancel" onclick="closeProWall()">Agora não</button>
+  </div>
+</div>
 
 <script src="{{ url_for('static', filename='app.js') }}"></script>
 </body>

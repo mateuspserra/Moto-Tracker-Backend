@@ -50,6 +50,22 @@ async function apiDelete(url) {
   return r.json();
 }
 
+// ── Plano do usuário ──────────────────────────────────────────────────────────
+// isPro é carregado uma vez no init() via /api/subscription/status
+let _isPro = false;
+
+function isPro() { return _isPro; }
+
+async function loadPlanStatus() {
+  try {
+    const r = await fetch('/api/subscription/status');
+    if (r.ok) {
+      const data = await r.json();
+      _isPro = data.is_pro === true;
+    }
+  } catch(e) { _isPro = false; }
+}
+
 // Cache local para evitar múltiplos fetches por render
 let _entriesCache = null;
 let _partsCache   = null;
@@ -403,6 +419,12 @@ function closeModalDirect() {
 // ══════════════════════════════════════════
 
 async function setPage(name, btn) {
+  // Abas bloqueadas para plano Free
+  const proOnly = ['manut', 'gastos'];
+  if (proOnly.includes(name) && !isPro()) {
+    showProWall();
+    return;
+  }
   document.querySelectorAll('.page').forEach(p=>p.classList.remove('active'));
   document.querySelectorAll('.nav-btn').forEach(b=>b.classList.remove('active'));
   document.getElementById('page-'+name).classList.add('active');
@@ -437,6 +459,7 @@ function shiftMonth(dir) { rMonthDate.setMonth(rMonthDate.getMonth()+dir); rende
 
 async function renderReports() {
   const entries = await getEntries();
+  const pro = isPro();
 
   // DIÁRIO
   const dStr  = dateToStr(rDayDate);
@@ -460,6 +483,12 @@ async function renderReports() {
   const wK    = wE.reduce((s,e)=>s+(e.km||0),0);
   const wTrip = wE.reduce((s,e)=>s+(e.trip||0),0);
   const wD    = new Set(wE.map(e=>e.date)).size;
+  // SEMANAL — bloqueado no free
+  if (!pro) {
+    document.getElementById('rc-weekly').innerHTML = proSectionWall('semanal');
+    document.getElementById('rc-monthly').innerHTML = proSectionWall('mensal');
+    return;
+  }
   document.getElementById('rWeekLabel').textContent  = `${fmtDate(wMs)} — ${fmtDate(wSs)}`;
   document.getElementById('rWkVal').textContent      = `R$ ${fmt(wV)}`;
   document.getElementById('rWkKm').textContent       = `${wK} km`;
@@ -769,12 +798,89 @@ async function deleteGasto(id) {
 }
 
 // ══════════════════════════════════════════
+// PRO WALL — bloqueio de funcionalidades
+// ══════════════════════════════════════════
+
+function proSectionWall(label) {
+  return `<div class="pro-wall">
+    <div class="pw-icon">⭐</div>
+    <div class="pw-title">Recurso Pro</div>
+    <div class="pw-desc">O relatório <strong>${label}</strong> faz parte do plano Pro.</div>
+    <button class="pw-btn" onclick="window.location='/assinar'">VER PLANOS — R$ 12,90/mês</button>
+  </div>`;
+}
+
+function showProWall() {
+  document.getElementById('proWallOverlay').classList.add('open');
+}
+function closeProWall() {
+  document.getElementById('proWallOverlay').classList.remove('open');
+}
+
+// ══════════════════════════════════════════
+// TRIAL BANNER
+// Mostra aviso de período grátis no topo do Home
+// com contagem regressiva de dias restantes.
+// ══════════════════════════════════════════
+
+async function renderTrialBanner() {
+  const container = document.getElementById('trialBanner');
+  if (!container) return;
+
+  try {
+    const r    = await fetch('/api/subscription/status');
+    const sub  = await r.json();
+
+    // Só mostra se estiver no trial ativo
+    if (sub.is_trial && sub.days_remaining >= 0) {
+      const days = sub.days_remaining;
+      const msg  = days === 0
+        ? 'Seu período grátis termina hoje!'
+        : days === 1
+          ? 'Último dia do seu período grátis!'
+          : `Você tem <strong>${days} dias</strong> de teste grátis restantes`;
+
+      container.innerHTML = `
+        <div class="trial-banner">
+          <div class="tb-icon">⏳</div>
+          <div class="tb-text">
+            <div class="tb-title">Período de teste gratuito</div>
+            <div class="tb-sub">${msg}</div>
+          </div>
+          <button class="tb-btn" onclick="window.location='/assinar'">ASSINAR</button>
+        </div>`;
+    } else if (!sub.is_pro) {
+      // Trial expirado — mostra aviso mais urgente
+      container.innerHTML = `
+        <div class="trial-banner" style="border-color:rgba(255,82,82,0.3);background:rgba(255,82,82,0.07)">
+          <div class="tb-icon">🔒</div>
+          <div class="tb-text">
+            <div class="tb-title" style="color:var(--red)">Período de teste encerrado</div>
+            <div class="tb-sub">Assine o Pro para continuar usando todos os recursos</div>
+          </div>
+          <button class="tb-btn" onclick="window.location='/assinar'" style="background:var(--red);color:#fff">ASSINAR</button>
+        </div>`;
+    }
+  } catch(e) { /* silently fail */ }
+}
+
+// ══════════════════════════════════════════
 // INICIALIZAÇÃO
 // ══════════════════════════════════════════
 
 async function init() {
+  // Carrega plano antes de tudo para gates funcionarem corretamente
+  await loadPlanStatus();
+  renderTrialBanner();
   document.getElementById('inputDate').value = todayStr();
   document.getElementById('gastoDate').value = todayStr();
+  // Marca abas Pro na navegação
+  if (!isPro()) {
+    const manutBtn = document.querySelector('[onclick*="manut"]');
+    const gastosBtn = document.querySelector('[onclick*="gastos"]');
+    if (manutBtn) manutBtn.classList.add('nav-pro-locked');
+    if (gastosBtn) gastosBtn.classList.add('nav-pro-locked');
+  }
   document.getElementById('todayLabel').textContent =
     new Date().toLocaleDateString('pt-BR', {weekday:'long', day:'2-digit', month:'long'});
   await renderHome();
