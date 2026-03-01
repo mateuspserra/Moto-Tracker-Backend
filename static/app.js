@@ -800,12 +800,16 @@ init();
   });
 })();
 
-// ── Usuário logado: exibe nome no header ───────────────────
+// ── Usuário logado: exibe nome e botão admin no header ────
 (async function() {
   try {
     const res  = await fetch('/api/me');
     const user = await res.json();
     const badge = document.getElementById('userNameBadge');
     if (badge && user.name) badge.textContent = user.name.split(' ')[0];
+    if (user.is_admin) {
+      const adminLink = document.getElementById('adminLink');
+      if (adminLink) adminLink.style.display = 'inline-block';
+    }
   } catch(e) {}
 })();
