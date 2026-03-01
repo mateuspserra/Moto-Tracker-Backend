@@ -131,3 +131,54 @@ class Gasto(db.Model):
             'litros': self.litros,
             'km':     self.km,
         }
+
+
+# ── Assinaturas (Mercado Pago) ─────────────────────────────────────────────────
+class Subscription(db.Model):
+    __tablename__ = 'subscriptions'
+
+    id                  = db.Column(db.Integer, primary_key=True)
+    user_id             = db.Column(db.Integer, db.ForeignKey('users.id'), unique=True, nullable=False)
+    plan                = db.Column(db.String(20), default='free')   # 'free' | 'pro'
+    status              = db.Column(db.String(20), default='free')   # 'free' | 'active' | 'expired' | 'cancelled'
+    expiry_date         = db.Column(db.Date, nullable=True)          # None = free forever
+    mp_subscription_id  = db.Column(db.String(100), nullable=True)   # ID da assinatura no MP
+    mp_payer_email      = db.Column(db.String(200), nullable=True)
+    last_payment_date   = db.Column(db.Date, nullable=True)
+    created_at          = db.Column(db.DateTime, server_default=db.func.now())
+    updated_at          = db.Column(db.DateTime, server_default=db.func.now(), onupdate=db.func.now())
+
+    user = db.relationship('User', backref=db.backref('subscription', uselist=False))
+
+    @property
+    def is_pro(self):
+        """True se Pro ativo (pago) ou trial ainda válido."""
+        from datetime import date
+        if self.status in ('active', 'trial') and self.expiry_date:
+            return self.expiry_date >= date.today()
+        return False
+
+    @property
+    def is_trial(self):
+        """True se ainda está no período de teste gratuito."""
+        from datetime import date
+        return self.status == 'trial' and self.expiry_date and self.expiry_date >= date.today()
+
+    @property
+    def days_remaining(self):
+        """Dias restantes na assinatura ou trial."""
+        from datetime import date
+        if self.expiry_date:
+            diff = (self.expiry_date - date.today()).days
+            return max(diff, 0)
+        return 0
+
+    def to_dict(self):
+        return {
+            'plan':           self.plan,
+            'status':         self.status,
+            'is_pro':         self.is_pro,
+            'is_trial':       self.is_trial,
+            'days_remaining': self.days_remaining,
+            'expiry_date':    self.expiry_date.isoformat() if self.expiry_date else None,
+        }

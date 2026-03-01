@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Pagamento confirmado — Moto Tracker</title>
+<link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=DM+Sans:wght@300;400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+<style>
+  body { display: flex; align-items: center; justify-content: center; min-height: 100vh; padding: 24px; }
+  .success-box {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 16px; padding: 36px 28px;
+    width: 100%; max-width: 360px;
+    text-align: center; display: flex; flex-direction: column;
+    gap: 16px; align-items: center;
+  }
+  .success-icon { font-size: 56px; }
+  .success-title {
+    font-family: 'Bebas Neue', sans-serif;
+    font-size: 28px; letter-spacing: 2px; color: var(--green);
+  }
+  .success-desc { font-size: 14px; color: var(--muted2); line-height: 1.6; }
+  .expiry {
+    background: rgba(0,230,118,0.08); border: 1px solid rgba(0,230,118,0.2);
+    border-radius: 10px; padding: 12px 20px; width: 100%;
+  }
+  .expiry-label { font-size: 11px; color: var(--muted2); text-transform: uppercase; letter-spacing: 1.5px; }
+  .expiry-date { font-family: 'Bebas Neue', sans-serif; font-size: 24px; color: var(--green); margin-top: 2px; }
+  .btn-home {
+    background: var(--yellow); color: #000; border: none;
+    border-radius: 10px; padding: 15px 32px;
+    font-family: 'Bebas Neue', sans-serif; font-size: 18px;
+    letter-spacing: 2px; cursor: pointer; width: 100%;
+  }
+  .note { font-size: 11px; color: var(--muted2); }
+</style>
+</head>
+<body>
+<div class="success-box">
+  <div class="success-icon">🎉</div>
+  <div class="success-title">
+    {% if sub.is_trial %}Trial ativado!{% else %}Assinatura ativa!{% endif %}
+  </div>
+  <div class="success-desc">
+    {% if sub.is_trial %}
+      Seus <strong>{{ trial_days }} dias grátis</strong> começaram agora.<br>
+      Explore tudo sem pagar nada. 🏍️
+    {% else %}
+      Seu plano Pro está ativo.<br>
+      Boas corridas e bons lucros! 🏍️
+    {% endif %}
+  </div>
+
+  {% if sub.expiry_date %}
+  <div class="expiry">
+    <div class="expiry-label">
+      {% if sub.is_trial %}Período grátis até{% else %}Válido até{% endif %}
+    </div>
+    <div class="expiry-date">{{ sub.expiry_date.strftime('%d/%m/%Y') }}</div>
+    {% if sub.is_trial %}
+    <div style="font-size:11px;color:var(--muted2);margin-top:4px">
+      Após esta data, R$ 12,90/mês automaticamente
+    </div>
+    {% endif %}
+  </div>
+  {% endif %}
+
+  <button class="btn-home" onclick="window.location='/'">IR PARA O APP</button>
+  <div class="note">O acesso pode levar alguns segundos para ativar após o pagamento.</div>
+</div>
+</body>
+</html>

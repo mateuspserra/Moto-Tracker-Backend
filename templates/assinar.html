@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
+<title>Assinar Pro — Moto Tracker</title>
+<link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=DM+Sans:wght@300;400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+<style>
+  body { padding-bottom: 40px; }
+  .assinar-page { max-width: 440px; margin: 0 auto; padding: 0 16px; }
+
+  .back-btn {
+    display: flex; align-items: center; gap: 8px;
+    background: none; border: none; color: var(--muted2);
+    font-family: 'DM Sans', sans-serif; font-size: 14px;
+    cursor: pointer; padding: 18px 0 0;
+  }
+  .back-btn:hover { color: var(--text); }
+
+  .plan-hero {
+    text-align: center;
+    padding: 32px 0 24px;
+  }
+  .plan-icon { font-size: 52px; }
+  .plan-title {
+    font-family: 'Bebas Neue', sans-serif;
+    font-size: 34px; letter-spacing: 3px;
+    color: var(--yellow); margin-top: 8px;
+  }
+  .plan-subtitle { font-size: 14px; color: var(--muted2); margin-top: 4px; }
+
+  .plan-price-card {
+    background: var(--yellow-dim);
+    border: 1px solid var(--yellow-border);
+    border-radius: 14px;
+    padding: 20px;
+    text-align: center;
+    margin-bottom: 16px;
+  }
+  .plan-price {
+    font-family: 'Bebas Neue', sans-serif;
+    font-size: 52px; color: var(--yellow); line-height: 1;
+  }
+  .plan-period { font-size: 13px; color: var(--muted2); margin-top: 4px; }
+  .plan-per-day { font-size: 12px; color: var(--green); margin-top: 6px; font-weight: 600; }
+
+  .features-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 20px;
+    margin-bottom: 16px;
+  }
+  .features-title {
+    font-size: 11px; text-transform: uppercase;
+    letter-spacing: 2px; color: var(--muted2);
+    margin-bottom: 14px;
+  }
+  .feature-row {
+    display: flex; align-items: flex-start;
+    gap: 10px; padding: 8px 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .feature-row:last-child { border-bottom: none; }
+  .feature-icon { font-size: 18px; flex-shrink: 0; margin-top: 1px; }
+  .feature-text { flex: 1; }
+  .feature-name { font-size: 14px; font-weight: 600; }
+  .feature-desc { font-size: 12px; color: var(--muted2); margin-top: 2px; }
+  .feature-badge {
+    font-size: 10px; font-weight: 700;
+    background: rgba(255,209,0,0.15); color: var(--yellow);
+    border-radius: 6px; padding: 2px 8px;
+    align-self: center; white-space: nowrap;
+  }
+  .feature-badge.free {
+    background: rgba(255,255,255,0.05); color: var(--muted2);
+  }
+
+  .free-section {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 16px 20px;
+    margin-bottom: 20px;
+  }
+  .free-title {
+    font-size: 11px; text-transform: uppercase;
+    letter-spacing: 2px; color: var(--muted2); margin-bottom: 10px;
+  }
+  .free-item { font-size: 13px; color: var(--muted2); padding: 4px 0; display: flex; gap: 8px; }
+  .free-item::before { content: '✓'; color: var(--muted); }
+
+  .btn-assinar {
+    width: 100%; background: var(--yellow); color: #000;
+    border: none; border-radius: 12px; padding: 18px;
+    font-family: 'Bebas Neue', sans-serif; font-size: 22px;
+    letter-spacing: 3px; cursor: pointer;
+    transition: opacity 0.2s, transform 0.1s;
+    margin-bottom: 12px;
+  }
+  .btn-assinar:hover { opacity: 0.9; }
+  .btn-assinar:active { transform: scale(0.98); }
+  .btn-assinar:disabled { opacity: 0.5; cursor: not-allowed; }
+
+  .payment-note {
+    font-size: 11px; color: var(--muted2);
+    text-align: center; margin-bottom: 20px;
+    line-height: 1.5;
+  }
+
+  .current-plan {
+    background: rgba(0,230,118,0.08);
+    border: 1px solid rgba(0,230,118,0.2);
+    border-radius: 12px;
+    padding: 16px 20px;
+    text-align: center;
+    margin-bottom: 20px;
+  }
+  .cp-title { font-size: 13px; color: var(--green); font-weight: 600; }
+  .cp-exp { font-size: 12px; color: var(--muted2); margin-top: 4px; }
+
+  .msg-banner {
+    background: rgba(255,152,0,0.1);
+    border: 1px solid rgba(255,152,0,0.2);
+    border-radius: 10px;
+    padding: 12px 16px;
+    font-size: 13px; color: var(--orange);
+    text-align: center; margin-bottom: 16px;
+  }
+
+  #loadingOverlay {
+    display: none; position: fixed; inset: 0;
+    background: rgba(0,0,0,0.8); z-index: 300;
+    align-items: center; justify-content: center;
+    flex-direction: column; gap: 16px;
+    font-family: 'Bebas Neue', sans-serif;
+    font-size: 20px; letter-spacing: 2px; color: var(--yellow);
+  }
+  #loadingOverlay.open { display: flex; }
+  .spinner {
+    width: 40px; height: 40px;
+    border: 3px solid var(--border);
+    border-top-color: var(--yellow);
+    border-radius: 50%;
+    animation: spin 0.8s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+</style>
+</head>
+<body>
+
+<div id="loadingOverlay">
+  <div class="spinner"></div>
+  REDIRECIONANDO PARA PAGAMENTO...
+</div>
+
+<div class="assinar-page">
+  <button class="back-btn" onclick="history.back()">← Voltar</button>
+
+  <div class="plan-hero">
+    <div class="plan-icon">⭐</div>
+    <div class="plan-title">Plano Pro</div>
+    <div class="plan-subtitle">Controle completo da sua operação</div>
+  </div>
+
+  {% if request.args.get('msg') == 'cancelado' %}
+  <div class="msg-banner">⚠️ Pagamento cancelado. Você pode tentar novamente quando quiser.</div>
+  {% endif %}
+
+  {% if sub.is_pro %}
+  <div class="current-plan">
+    <div class="cp-title">✓ Você já tem o plano Pro ativo!</div>
+    <div class="cp-exp">Válido até: {{ sub.expiry_date.strftime('%d/%m/%Y') if sub.expiry_date else '—' }}</div>
+  </div>
+  {% endif %}
+
+  <!-- Destaque do trial -->
+  <div style="background:linear-gradient(135deg,rgba(0,230,118,0.1),rgba(0,230,118,0.05));border:1px solid rgba(0,230,118,0.25);border-radius:14px;padding:18px;text-align:center;margin-bottom:12px">
+    <div style="font-size:28px">🎁</div>
+    <div style="font-family:'Bebas Neue',sans-serif;font-size:22px;letter-spacing:2px;color:var(--green);margin-top:4px">{{ trial_days }} DIAS GRÁTIS</div>
+    <div style="font-size:12px;color:var(--muted2);margin-top:4px;line-height:1.5">
+      Cadastre seu cartão hoje — não cobramos nada agora.<br>
+      O trial começa assim que você confirmar o pagamento.
+    </div>
+  </div>
+
+  <div class="plan-price-card">
+    <div style="font-size:11px;text-transform:uppercase;letter-spacing:2px;color:var(--muted2);margin-bottom:4px">Após o período grátis</div>
+    <div class="plan-price">R$ {{ '%.2f'.format(price)|replace('.', ',') }}</div>
+    <div class="plan-period">por mês · cobrado automaticamente via Mercado Pago</div>
+    <div class="plan-per-day">≈ R$ {{ '%.2f'.format(price/30)|replace('.', ',') }} por dia · cancele quando quiser</div>
+  </div>
+
+  <div class="features-card">
+    <div class="features-title">O que está incluído no Pro</div>
+
+    <div class="feature-row">
+      <div class="feature-icon">📊</div>
+      <div class="feature-text">
+        <div class="feature-name">Relatórios Semanal e Mensal</div>
+        <div class="feature-desc">Veja sua evolução ao longo do tempo com médias e comparativos</div>
+      </div>
+      <div class="feature-badge">Pro</div>
+    </div>
+
+    <div class="feature-row">
+      <div class="feature-icon">📈</div>
+      <div class="feature-text">
+        <div class="feature-name">Gráficos de barras</div>
+        <div class="feature-desc">Visualize ganho, km e trip por dia ou semana</div>
+      </div>
+      <div class="feature-badge">Pro</div>
+    </div>
+
+    <div class="feature-row">
+      <div class="feature-icon">🔧</div>
+      <div class="feature-text">
+        <div class="feature-name">Controle de Manutenção</div>
+        <div class="feature-desc">Monitoramento de peças com alertas automáticos de troca</div>
+      </div>
+      <div class="feature-badge">Pro</div>
+    </div>
+
+    <div class="feature-row">
+      <div class="feature-icon">⛽</div>
+      <div class="feature-text">
+        <div class="feature-name">Controle de Gastos</div>
+        <div class="feature-desc">Rastreie abastecimentos e calcule consumo km/L</div>
+      </div>
+      <div class="feature-badge">Pro</div>
+    </div>
+  </div>
+
+  <div class="free-section">
+    <div class="free-title">Sempre grátis</div>
+    <div class="free-item">Registrar corridas diárias</div>
+    <div class="free-item">Resumo do dia (ganho + km)</div>
+    <div class="free-item">Relatório diário</div>
+    <div class="free-item">Histórico completo de registros</div>
+  </div>
+
+  {% if not sub.is_pro %}
+  <button class="btn-assinar" id="btnAssinar" onclick="iniciarPagamento()">
+    COMEÇAR {{ trial_days }} DIAS GRÁTIS
+  </button>
+  {% else %}
+  <button class="btn-assinar" id="btnAssinar" onclick="iniciarPagamento()">
+    RENOVAR ASSINATURA
+  </button>
+  {% endif %}
+
+  <div class="payment-note">
+    Nenhuma cobrança durante os {{ trial_days }} dias de teste<br>
+    Pagamento seguro via Mercado Pago · Cancele quando quiser
+  </div>
+</div>
+
+<script>
+async function iniciarPagamento() {
+  const btn = document.getElementById('btnAssinar');
+  btn.disabled = true;
+  btn.textContent = 'AGUARDE...';
+
+  try {
+    const r = await fetch('/api/subscription/create', { method: 'POST' });
+    const data = await r.json();
+
+    if (!r.ok) {
+      alert(data.error || 'Erro ao criar pagamento. Tente novamente.');
+      btn.disabled = false;
+      btn.textContent = 'ASSINAR POR R$ {{ '%.2f'.format(price)|replace('.', ',') }}/MÊS';
+      return;
+    }
+
+    // Mostra loading e redireciona para o Mercado Pago
+    document.getElementById('loadingOverlay').classList.add('open');
+
+    // Em sandbox usa sandbox_init_point, em produção usa init_point
+    const url = data.init_point;
+    window.location.href = url;
+
+  } catch(e) {
+    alert('Erro de conexão. Verifique sua internet e tente novamente.');
+    btn.disabled = false;
+    btn.textContent = 'ASSINAR';
+  }
+}
+</script>
+</body>
+</html>
