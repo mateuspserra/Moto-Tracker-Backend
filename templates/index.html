@@ -2,7 +2,7 @@
 <html lang="pt-BR">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
 <title>Moto Tracker</title>
 <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=DM+Sans:wght@300;400;500;600&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v=10">
@@ -14,10 +14,11 @@
      ══════════════════════════════════════════ -->
 <header>
   <div>
-    <div class="logo">Moto Tracker</div>
+    <div class="logo" style="cursor:pointer" onclick="window.location='/logout'">Moto Tracker</div>
     <div class="logo-sub">Controle de Corridas</div>
   </div>
   <button class="theme-toggle" id="themeToggle" title="Alternar tema">🌙</button>
+  <span id="userNameBadge" style="font-size:11px;color:#000;opacity:0.6;font-weight:600;letter-spacing:1px;max-width:80px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"></span>
   <div class="moto-icon">🏍️</div>
 </header>
 
@@ -211,7 +212,7 @@
         <label>Valor (R$)</label>
         <div class="input-wrap">
           <span class="prefix">R$</span>
-          <input type="number" id="inputValor" placeholder="0,00" step="0.01" min="0">
+          <input type="text" inputmode="decimal" pattern="[0-9]*" id="inputValor" placeholder="0,00" step="0.01" min="0">
         </div>
       </div>
     </div>
@@ -219,7 +220,7 @@
       <label>Trip do dia (km)</label>
       <div class="input-wrap">
         <span class="prefix" style="font-size:12px;color:var(--blue)">km</span>
-        <input type="number" id="inputTrip" placeholder="0" min="0">
+        <input type="text" inputmode="numeric" id="inputTrip" placeholder="0" min="0">
       </div>
       <div style="font-size:11px;color:var(--muted2);margin-top:4px">Valor da trip no painel ao fim do dia (você zera todo dia de manhã)</div>
     </div>
@@ -284,7 +285,7 @@
       <label>KM do odômetro na última troca</label>
       <div class="input-wrap">
         <span class="prefix" style="font-size:12px;color:var(--blue)">km</span>
-        <input type="number" id="partBaseKm" placeholder="Ex: 15230" min="0">
+        <input type="text" inputmode="numeric" id="partBaseKm" placeholder="Ex: 15230" min="0">
       </div>
       <div style="font-size:11px;color:var(--muted2);margin-top:3px">O odômetro real da moto quando foi trocada pela última vez</div>
     </div>
@@ -292,7 +293,7 @@
       <label>Trocar a cada (km)</label>
       <div class="input-wrap">
         <span class="prefix" style="font-size:12px;color:var(--yellow)">km</span>
-        <input type="number" id="partInterval" placeholder="3000" min="100">
+        <input type="text" inputmode="numeric" id="partInterval" placeholder="3000" min="100">
       </div>
     </div>
     <div class="field">
@@ -332,7 +333,7 @@
       <label>KM do odômetro na última troca</label>
       <div class="input-wrap">
         <span class="prefix" style="font-size:12px;color:var(--blue)">km</span>
-        <input type="number" id="mPartBaseKm" placeholder="Ex: 15230" min="0">
+        <input type="text" inputmode="numeric" id="mPartBaseKm" placeholder="Ex: 15230" min="0">
       </div>
       <div style="font-size:11px;color:var(--muted2);margin-top:3px">Odômetro real da moto quando a peça foi trocada</div>
     </div>
@@ -340,7 +341,7 @@
       <label>Trocar a cada (km)</label>
       <div class="input-wrap">
         <span class="prefix" style="font-size:12px;color:var(--yellow)">km</span>
-        <input type="number" id="mPartInterval" placeholder="3000" min="100">
+        <input type="text" inputmode="numeric" id="mPartInterval" placeholder="3000" min="100">
       </div>
     </div>
     <div class="field">
@@ -397,7 +398,7 @@
         <label>Valor (R$)</label>
         <div class="input-wrap">
           <span class="prefix">R$</span>
-          <input type="number" id="gastoValor" placeholder="0,00" step="0.01" min="0">
+          <input type="text" inputmode="decimal" id="gastoValor" placeholder="0,00" step="0.01" min="0">
         </div>
       </div>
     </div>
@@ -406,14 +407,14 @@
         <label>Litros</label>
         <div class="input-wrap">
           <span class="prefix" style="font-size:11px;color:var(--muted2)">L</span>
-          <input type="number" id="gastoLitros" placeholder="0,00" step="0.01" min="0">
+          <input type="text" inputmode="decimal" id="gastoLitros" placeholder="0,00" step="0.01" min="0">
         </div>
       </div>
       <div class="field">
         <label>Odômetro (km)</label>
         <div class="input-wrap">
           <span class="prefix" style="font-size:12px;color:var(--blue)">km</span>
-          <input type="number" id="gastoKm" placeholder="Ex: 15432" min="0">
+          <input type="text" inputmode="numeric" id="gastoKm" placeholder="Ex: 15432" min="0">
         </div>
       </div>
     </div>
@@ -460,7 +461,7 @@
       <label>KM do odômetro agora</label>
       <div class="input-wrap">
         <span class="prefix" style="font-size:12px;color:var(--blue)">km</span>
-        <input type="number" id="inputKmTroca" min="0" style="border-radius:8px;background:var(--surface2);border:1.5px solid var(--border);color:var(--text);font-family:'DM Sans',sans-serif;font-size:16px;font-weight:500;padding:11px 12px 11px 34px;width:100%;outline:none;">
+        <input type="text" inputmode="numeric" id="inputKmTroca" min="0" style="border-radius:8px;background:var(--surface2);border:1.5px solid var(--border);color:var(--text);font-family:'DM Sans',sans-serif;font-size:16px;font-weight:500;padding:11px 12px 11px 34px;width:100%;outline:none;">
       </div>
     </div>
     <div class="confirm-btns">
