@@ -25,6 +25,10 @@ app.config['SQLALCHEMY_DATABASE_URI'] = DATABASE_URL
 app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
 db.init_app(app)
 
+# ── Admin fixo ────────────────────────────────────────────────────────────────
+# Email do admin definido via variável de ambiente ADMIN_EMAIL
+ADMIN_EMAIL = os.environ.get('ADMIN_EMAIL', '').strip().lower()
+
 # ── Google OAuth ───────────────────────────────────────────────────────────────
 oauth = OAuth(app)
 google = oauth.register(
@@ -97,8 +101,7 @@ def register():
         elif User.query.filter_by(email=email).first():
             error = 'Este email já está cadastrado'
         else:
-            # Primeiro usuário cadastrado vira admin
-            is_admin = User.query.count() == 0
+            is_admin = (ADMIN_EMAIL and email == ADMIN_EMAIL)
             user = User(email=email, name=name, is_admin=is_admin)
             user.set_password(password)
             db.session.add(user)
@@ -132,12 +135,17 @@ def google_callback():
     user = User.query.filter_by(email=email).first()
     if not user:
         # Cria conta automaticamente via Google
-        is_admin = User.query.count() == 0
+        is_admin = (ADMIN_EMAIL and email == ADMIN_EMAIL)
         user = User(email=email, name=name, google_id=google_id, is_admin=is_admin)
         db.session.add(user)
         db.session.commit()
     elif not user.google_id:
         user.google_id = google_id
+        db.session.commit()
+
+    # Garante que o email admin sempre tenha permissão admin
+    if ADMIN_EMAIL and user.email == ADMIN_EMAIL and not user.is_admin:
+        user.is_admin = True
         db.session.commit()
 
     session['user_id'] = user.id
