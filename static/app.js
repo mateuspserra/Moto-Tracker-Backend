@@ -800,16 +800,47 @@ init();
   });
 })();
 
-// ── Usuário logado: exibe nome e botão admin no header ────
+// ── Usuário logado: preenche sidebar ──────────────────────
 (async function() {
   try {
     const res  = await fetch('/api/me');
     const user = await res.json();
-    const badge = document.getElementById('userNameBadge');
-    if (badge && user.name) badge.textContent = user.name.split(' ')[0];
+    // avatar inicial
+    const av = document.getElementById('sidebarAvatar');
+    if (av) av.textContent = (user.name || user.email || '?')[0].toUpperCase();
+    // nome e email
+    const nm = document.getElementById('sidebarName');
+    if (nm) nm.textContent = user.name || '—';
+    const em = document.getElementById('sidebarEmail');
+    if (em) em.textContent = user.email || '—';
+    // badge e link admin
     if (user.is_admin) {
-      const adminLink = document.getElementById('adminLink');
-      if (adminLink) adminLink.style.display = 'inline-block';
+      const bd = document.getElementById('sidebarBadge');
+      if (bd) bd.style.display = 'inline-block';
+      const al = document.getElementById('adminLinkSidebar');
+      if (al) al.style.display = 'flex';
     }
   } catch(e) {}
+})();
+
+// ── Sidebar: abrir / fechar ───────────────────────────────
+function toggleSidebar() {
+  const s = document.getElementById('sidebar');
+  const o = document.getElementById('sidebarOverlay');
+  const b = document.getElementById('menuBtn');
+  if (s.classList.contains('open')) { closeSidebar(); }
+  else { s.classList.add('open'); o.classList.add('open'); b.classList.add('open'); }
+}
+function closeSidebar() {
+  document.getElementById('sidebar').classList.remove('open');
+  document.getElementById('sidebarOverlay').classList.remove('open');
+  document.getElementById('menuBtn').classList.remove('open');
+}
+// Fechar com swipe para esquerda
+(function() {
+  let sx = 0;
+  const sb = document.getElementById('sidebar');
+  if (!sb) return;
+  sb.addEventListener('touchstart', e => sx = e.touches[0].clientX, {passive:true});
+  sb.addEventListener('touchend',   e => { if (sx - e.changedTouches[0].clientX > 60) closeSidebar(); }, {passive:true});
 })();

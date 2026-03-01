@@ -12,14 +12,42 @@
 <!-- ══════════════════════════════════════════
      CABEÇALHO — Logo Moto Tracker
      ══════════════════════════════════════════ -->
+<!-- SIDEBAR OVERLAY -->
+<div class="sidebar-overlay" id="sidebarOverlay" onclick="closeSidebar()"></div>
+
+<!-- SIDEBAR -->
+<div class="sidebar" id="sidebar">
+  <div class="sidebar-header">
+    <div class="sidebar-avatar" id="sidebarAvatar">?</div>
+    <div class="sidebar-name" id="sidebarName">—</div>
+    <div class="sidebar-email" id="sidebarEmail">—</div>
+    <div class="sidebar-badge" id="sidebarBadge" style="display:none">⭐ Admin</div>
+  </div>
+  <div class="sidebar-body">
+    <div class="sidebar-section">Conta</div>
+    <a class="sidebar-item" id="adminLinkSidebar" href="/admin" style="display:none">
+      <span class="si-icon">👑</span>
+      <span class="si-text">Painel Admin</span>
+      <span class="si-badge">Admin</span>
+    </a>
+    <div class="sidebar-divider"></div>
+    <button class="sidebar-item danger" onclick="window.location='/logout'">
+      <span class="si-icon">🚪</span>
+      <span class="si-text">Sair da conta</span>
+    </button>
+  </div>
+  <div class="sidebar-footer">Moto Tracker</div>
+</div>
+
 <header>
+  <button class="menu-btn" id="menuBtn" onclick="toggleSidebar()">
+    <span></span><span></span><span></span>
+  </button>
   <div>
-    <div class="logo" style="cursor:pointer" onclick="window.location='/logout'">Moto Tracker</div>
+    <div class="logo">Moto Tracker</div>
     <div class="logo-sub">Controle de Corridas</div>
   </div>
   <button class="theme-toggle" id="themeToggle" title="Alternar tema">🌙</button>
-  <a id="adminLink" href="/admin" style="display:none;font-size:11px;background:rgba(0,0,0,0.15);color:#000;font-weight:700;letter-spacing:1px;border-radius:6px;padding:4px 8px;text-decoration:none;font-family:'DM Sans',sans-serif;">ADMIN</a>
-  <span id="userNameBadge" style="font-size:11px;color:#000;opacity:0.6;font-weight:600;letter-spacing:1px;max-width:80px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"></span>
   <div class="moto-icon">🏍️</div>
 </header>
 

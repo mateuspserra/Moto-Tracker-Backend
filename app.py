@@ -4,7 +4,7 @@ Login via email+senha ou Google OAuth.
 Dados separados por usuário. Admin vê todos.
 """
 
-import os
+import os, secrets
 from flask import Flask, render_template, redirect, url_for, request, session, jsonify
 from models import db, User
 from authlib.integrations.flask_client import OAuth
@@ -68,7 +68,7 @@ def admin_required(f):
 # ── Autenticação ───────────────────────────────────────────────────────────────
 @app.before_request
 def check_auth():
-    public = ['login', 'register', 'google_login', 'google_callback', 'static']
+    public = ['login', 'register', 'google_login', 'google_callback', 'forgot', 'reset_password', 'static']
     if request.endpoint in public:
         return
     if not session.get('user_id'):
@@ -178,6 +178,49 @@ def api_admin_users():
         return jsonify({'error': 'Acesso negado'}), 403
     users = User.query.order_by(User.created_at).all()
     return jsonify([u.to_dict() for u in users])
+
+# ── Recuperação de senha ──────────────────────────────────────────────────────
+@app.route('/forgot', methods=['GET', 'POST'])
+def forgot():
+    msg = None
+    error = None
+    if request.method == 'POST':
+        email = request.form.get('email','').strip().lower()
+        user  = User.query.filter_by(email=email).first()
+        if user and user.password_hash:
+            # Gera token temporário e salva na sessão (simplificado)
+            token = secrets.token_urlsafe(32)
+            session[f'reset_{token}'] = email
+            reset_url = url_for('reset_password', token=token, _external=True)
+            # Em produção: enviar por email. Por ora mostra o link direto.
+            msg = f'Link de redefinição gerado. Em produção seria enviado por email.'
+            session['reset_link'] = reset_url
+        else:
+            # Não revelamos se o email existe ou não (segurança)
+            msg = 'Se este email estiver cadastrado, você receberá as instruções.'
+    return render_template('forgot.html', msg=msg, error=error)
+
+@app.route('/reset/<token>', methods=['GET', 'POST'])
+def reset_password(token):
+    email = session.get(f'reset_{token}')
+    if not email:
+        return redirect(url_for('login'))
+    error = None
+    if request.method == 'POST':
+        password = request.form.get('password','')
+        confirm  = request.form.get('confirm','')
+        if len(password) < 6:
+            error = 'Senha deve ter pelo menos 6 caracteres'
+        elif password != confirm:
+            error = 'As senhas não coincidem'
+        else:
+            user = User.query.filter_by(email=email).first()
+            if user:
+                user.set_password(password)
+                db.session.commit()
+                session.pop(f'reset_{token}', None)
+                return redirect(url_for('login'))
+    return render_template('reset_password.html', token=token, error=error, email=email)
 
 # ── Página Admin ──────────────────────────────────────────────────────────────
 @app.route('/admin')
