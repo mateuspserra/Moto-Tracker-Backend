@@ -16,38 +16,38 @@
 <style>
   /* ── Variáveis de cor — tema escuro (padrão) ──────────── */
   :root {
-    --bg: #0e0e0e;
-    --surface: #181818;
-    --surface2: #222;
-    --border: #2a2a2a;
+    --bg: #000000;
+    --surface: #111111;
+    --surface2: #1a1a1a;
+    --border: #333333;
     --yellow: #FFD100;
     --yellow-dim: rgba(255,209,0,0.10);
-    --yellow-border: rgba(255,209,0,0.22);
+    --yellow-border: rgba(255,209,0,0.30);
     --green: #00e676;
     --blue: #40c4ff;
     --orange: #FF9800;
     --red: #ff5252;
     --text: #f0f0f0;
-    --muted: #555;
+    --muted: #444;
     --muted2: #888;
   }
 
   /* ── Variáveis de cor — tema claro ────────────────────── */
   body.light {
-    --bg: #f2f2f2;
+    --bg: #e8e8e8;
     --surface: #ffffff;
-    --surface2: #ebebeb;
-    --border: #d8d8d8;
-    --yellow: #e6bc00;
-    --yellow-dim: rgba(230,188,0,0.10);
-    --yellow-border: rgba(230,188,0,0.30);
-    --green: #00a152;
-    --blue: #0288d1;
-    --orange: #e65100;
-    --red: #d32f2f;
-    --text: #1a1a1a;
-    --muted: #b0b0b0;
-    --muted2: #777;
+    --surface2: #f0f0f0;
+    --border: #1a1a1a;
+    --yellow: #c9a200;
+    --yellow-dim: rgba(201,162,0,0.10);
+    --yellow-border: #1a1a1a;
+    --green: #007a3d;
+    --blue: #0277bd;
+    --orange: #c43e00;
+    --red: #b71c1c;
+    --text: #0d0d0d;
+    --muted: #999;
+    --muted2: #555;
   }
 
   /* ── Botão toggle de tema ─────────────────────────────── */
