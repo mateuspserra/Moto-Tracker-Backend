@@ -1,54 +1,138 @@
 """
-app.py — Ponto de entrada do 99 Moto Tracker
-Configura Flask, banco de dados e registra todos os blueprints.
+app.py — Moto Tracker
+Login via email+senha ou Google OAuth.
+Dados separados por usuário. Admin vê todos.
 """
 
 import os
-from flask import Flask, render_template, redirect, url_for, request, session
-from models import db
+from flask import Flask, render_template, redirect, url_for, request, session, jsonify
+from models import db, User
+from authlib.integrations.flask_client import OAuth
 
-# ── Inicialização ──────────────────────────────────────────────────────────────
 app = Flask(__name__)
-
-# Chave secreta para sessões (mude em produção via variável de ambiente)
 app.secret_key = os.environ.get('SECRET_KEY', 'troque-esta-chave-em-producao')
 
 # ── Banco de dados ─────────────────────────────────────────────────────────────
-# Em desenvolvimento: SQLite local (arquivo dev.db)
-# Em produção (Railway): PostgreSQL via DATABASE_URL automática
 DATABASE_URL = os.environ.get('DATABASE_URL', 'sqlite:///dev.db')
-
-# Railway injeta postgres:// mas SQLAlchemy precisa de postgresql://
 if DATABASE_URL.startswith('postgres://'):
     DATABASE_URL = DATABASE_URL.replace('postgres://', 'postgresql://', 1)
 
 app.config['SQLALCHEMY_DATABASE_URI'] = DATABASE_URL
 app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
-
 db.init_app(app)
 
-# ── Autenticação simples ───────────────────────────────────────────────────────
-# Senha definida via variável de ambiente APP_PASSWORD (padrão: 99moto)
-APP_PASSWORD = os.environ.get('APP_PASSWORD', '99moto')
+# ── Google OAuth ───────────────────────────────────────────────────────────────
+oauth = OAuth(app)
+google = oauth.register(
+    name='google',
+    client_id=os.environ.get('GOOGLE_CLIENT_ID'),
+    client_secret=os.environ.get('GOOGLE_CLIENT_SECRET'),
+    server_metadata_url='https://accounts.google.com/.well-known/openid-configuration',
+    client_kwargs={'scope': 'openid email profile'},
+)
 
+# ── Helpers de sessão ──────────────────────────────────────────────────────────
+def current_user():
+    uid = session.get('user_id')
+    if uid:
+        return User.query.get(uid)
+    return None
+
+def login_required(f):
+    from functools import wraps
+    @wraps(f)
+    def decorated(*args, **kwargs):
+        if not session.get('user_id'):
+            return redirect(url_for('login'))
+        return f(*args, **kwargs)
+    return decorated
+
+def admin_required(f):
+    from functools import wraps
+    @wraps(f)
+    def decorated(*args, **kwargs):
+        user = current_user()
+        if not user or not user.is_admin:
+            return jsonify({'error': 'Acesso negado'}), 403
+        return f(*args, **kwargs)
+    return decorated
+
+# ── Autenticação ───────────────────────────────────────────────────────────────
 @app.before_request
 def check_auth():
-    """Redireciona para login se não estiver autenticado."""
-    public_routes = ['login', 'static']
-    if request.endpoint in public_routes:
+    public = ['login', 'register', 'google_login', 'google_callback', 'static']
+    if request.endpoint in public:
         return
-    if not session.get('authenticated'):
+    if not session.get('user_id'):
         return redirect(url_for('login'))
 
+# LOGIN com email+senha
 @app.route('/login', methods=['GET', 'POST'])
 def login():
     error = None
     if request.method == 'POST':
-        if request.form.get('password') == APP_PASSWORD:
-            session['authenticated'] = True
+        email    = request.form.get('email', '').strip().lower()
+        password = request.form.get('password', '')
+        user = User.query.filter_by(email=email).first()
+        if user and user.password_hash and user.check_password(password):
+            session['user_id'] = user.id
             return redirect(url_for('index'))
-        error = 'Senha incorreta'
+        error = 'Email ou senha incorretos'
     return render_template('login.html', error=error)
+
+# CADASTRO com email+senha
+@app.route('/register', methods=['GET', 'POST'])
+def register():
+    error = None
+    if request.method == 'POST':
+        email    = request.form.get('email', '').strip().lower()
+        name     = request.form.get('name', '').strip()
+        password = request.form.get('password', '')
+        if not email or not password or len(password) < 6:
+            error = 'Preencha todos os campos (senha mínimo 6 caracteres)'
+        elif User.query.filter_by(email=email).first():
+            error = 'Este email já está cadastrado'
+        else:
+            # Primeiro usuário cadastrado vira admin
+            is_admin = User.query.count() == 0
+            user = User(email=email, name=name, is_admin=is_admin)
+            user.set_password(password)
+            db.session.add(user)
+            db.session.commit()
+            session['user_id'] = user.id
+            return redirect(url_for('index'))
+    return render_template('register.html', error=error)
+
+# LOGIN com Google
+@app.route('/login/google')
+def google_login():
+    redirect_uri = url_for('google_callback', _external=True)
+    return google.authorize_redirect(redirect_uri)
+
+@app.route('/login/google/callback')
+def google_callback():
+    token = google.authorize_access_token()
+    info  = token.get('userinfo')
+    if not info:
+        return redirect(url_for('login'))
+
+    email     = info.get('email', '').lower()
+    google_id = info.get('sub')
+    name      = info.get('name', '')
+
+    user = User.query.filter_by(email=email).first()
+    if not user:
+        # Cria conta automaticamente via Google
+        is_admin = User.query.count() == 0
+        user = User(email=email, name=name, google_id=google_id, is_admin=is_admin)
+        db.session.add(user)
+        db.session.commit()
+    elif not user.google_id:
+        user.google_id = google_id
+        db.session.commit()
+
+    session['user_id'] = user.id
+    return redirect(url_for('index'))
 
 @app.route('/logout')
 def logout():
@@ -58,9 +142,27 @@ def logout():
 # ── Página principal ───────────────────────────────────────────────────────────
 @app.route('/')
 def index():
-    return render_template('index.html')
+    user = current_user()
+    return render_template('index.html', user=user)
 
-# ── Blueprints (rotas da API) ──────────────────────────────────────────────────
+# ── API: info do usuário atual ─────────────────────────────────────────────────
+@app.route('/api/me')
+def api_me():
+    user = current_user()
+    if not user:
+        return jsonify({'error': 'não autenticado'}), 401
+    return jsonify(user.to_dict())
+
+# ── API Admin: lista todos usuários ───────────────────────────────────────────
+@app.route('/api/admin/users')
+def api_admin_users():
+    user = current_user()
+    if not user or not user.is_admin:
+        return jsonify({'error': 'Acesso negado'}), 403
+    users = User.query.order_by(User.created_at).all()
+    return jsonify([u.to_dict() for u in users])
+
+# ── Blueprints ─────────────────────────────────────────────────────────────────
 from routes.entries import entries_bp
 from routes.parts   import parts_bp
 from routes.gastos  import gastos_bp
@@ -69,11 +171,10 @@ app.register_blueprint(entries_bp, url_prefix='/api/entries')
 app.register_blueprint(parts_bp,   url_prefix='/api/parts')
 app.register_blueprint(gastos_bp,  url_prefix='/api/gastos')
 
-# ── Criar tabelas e rodar ──────────────────────────────────────────────────────
+# ── Criar tabelas ──────────────────────────────────────────────────────────────
 with app.app_context():
     db.create_all()
 
 if __name__ == '__main__':
-    # Debug apenas em desenvolvimento local
     debug = os.environ.get('FLASK_ENV') != 'production'
     app.run(debug=debug, host='0.0.0.0', port=int(os.environ.get('PORT', 5000)))

@@ -799,3 +799,13 @@ init();
     localStorage.setItem('theme', isLight ? 'light' : 'dark');
   });
 })();
+
+// ── Usuário logado: exibe nome no header ───────────────────
+(async function() {
+  try {
+    const res  = await fetch('/api/me');
+    const user = await res.json();
+    const badge = document.getElementById('userNameBadge');
+    if (badge && user.name) badge.textContent = user.name.split(' ')[0];
+  } catch(e) {}
+})();
