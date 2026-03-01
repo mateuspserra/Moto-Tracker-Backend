@@ -12,6 +12,10 @@ from authlib.integrations.flask_client import OAuth
 app = Flask(__name__)
 app.secret_key = os.environ.get('SECRET_KEY', 'troque-esta-chave-em-producao')
 
+# Railway usa proxy reverso — garante que Flask reconhece HTTPS corretamente
+from werkzeug.middleware.proxy_fix import ProxyFix
+app.wsgi_app = ProxyFix(app.wsgi_app, x_proto=1, x_host=1)
+
 # ── Banco de dados ─────────────────────────────────────────────────────────────
 DATABASE_URL = os.environ.get('DATABASE_URL', 'sqlite:///dev.db')
 if DATABASE_URL.startswith('postgres://'):
@@ -106,13 +110,18 @@ def register():
 # LOGIN com Google
 @app.route('/login/google')
 def google_login():
-    redirect_uri = url_for('google_callback', _external=True)
+    redirect_uri = url_for('google_callback', _external=True, _scheme='https')
     return google.authorize_redirect(redirect_uri)
 
 @app.route('/login/google/callback')
 def google_callback():
-    token = google.authorize_access_token()
-    info  = token.get('userinfo')
+    try:
+        token = google.authorize_access_token()
+    except Exception as e:
+        return redirect(url_for('login') + '?error=google')
+    info = token.get('userinfo')
+    if not info:
+        info = google.userinfo()
     if not info:
         return redirect(url_for('login'))
 
