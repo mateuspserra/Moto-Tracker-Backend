@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>99 Moto Tracker — Login</title>
+<link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=DM+Sans:wght@300;400;500;600&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --bg: #0e0e0e; --surface: #181818; --border: #2a2a2a;
+    --yellow: #FFD100; --text: #f0f0f0; --muted2: #888; --red: #ff5252;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: var(--bg); color: var(--text);
+    font-family: 'DM Sans', sans-serif;
+    min-height: 100vh; display: flex;
+    align-items: center; justify-content: center;
+    padding: 24px;
+  }
+  .login-box {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 36px 28px;
+    width: 100%; max-width: 360px;
+    display: flex; flex-direction: column; gap: 24px;
+  }
+  .login-logo {
+    font-family: 'Bebas Neue', sans-serif;
+    font-size: 32px; color: var(--yellow);
+    letter-spacing: 2px; text-align: center;
+  }
+  .login-logo span {
+    display: block; font-size: 11px;
+    color: var(--muted2); letter-spacing: 3px;
+    font-family: 'DM Sans', sans-serif; font-weight: 500;
+    margin-top: 2px;
+  }
+  label {
+    font-size: 10px; text-transform: uppercase;
+    letter-spacing: 2px; color: var(--muted2);
+    display: block; margin-bottom: 6px;
+  }
+  input[type="password"] {
+    width: 100%; background: #222;
+    border: 1.5px solid var(--border);
+    border-radius: 8px; color: var(--text);
+    font-family: 'DM Sans', sans-serif;
+    font-size: 16px; padding: 12px 14px;
+    outline: none; transition: border-color 0.2s;
+  }
+  input[type="password"]:focus { border-color: var(--yellow); }
+  button {
+    background: var(--yellow); color: #000;
+    border: none; border-radius: 8px;
+    padding: 14px; width: 100%;
+    font-family: 'Bebas Neue', sans-serif;
+    font-size: 18px; letter-spacing: 2px;
+    cursor: pointer;
+  }
+  .error {
+    background: rgba(255,82,82,0.12);
+    border: 1px solid rgba(255,82,82,0.3);
+    border-radius: 8px; padding: 10px 14px;
+    font-size: 13px; color: var(--red);
+    text-align: center;
+  }
+</style>
+</head>
+<body>
+  <div class="login-box">
+    <div class="login-logo">
+      99 Moto Tracker
+      <span>Controle de corridas</span>
+    </div>
+
+    {% if error %}
+    <div class="error">{{ error }}</div>
+    {% endif %}
+
+    <form method="POST" action="/login">
+      <div>
+        <label>Senha de acesso</label>
+        <input type="password" name="password" placeholder="••••••" autofocus>
+      </div>
+      <br>
+      <button type="submit">ENTRAR</button>
+    </form>
+  </div>
+</body>
+</html>
