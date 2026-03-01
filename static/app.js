@@ -1,5 +1,5 @@
 /*
- * app.js — 99 Moto Tracker (versão Flask)
+ * app.js — Moto Tracker (versão Flask)
  *
  * DIFERENÇA DA VERSÃO HTML PURA:
  *   Antes: localStorage.getItem / setItem

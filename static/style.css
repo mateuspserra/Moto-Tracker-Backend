@@ -1,4 +1,4 @@
-/* 99 Moto Tracker — Estilos globais */
+/* Moto Tracker — Estilos globais */
 
 — todo o CSS (variáveis, componentes)    ║
      ║  3. <body>  — páginas HTML (Início, Relatórios,      ║
@@ -11,7 +11,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>99 Moto Tracker</title>
+<title>Moto Tracker</title>
 <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=DM+Sans:wght@300;400;500;600&display=swap" rel="stylesheet">
 <style>
   /* ── Variáveis de cor e tema escuro ───────────────────── */
