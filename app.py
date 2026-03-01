@@ -171,6 +171,15 @@ def api_admin_users():
     users = User.query.order_by(User.created_at).all()
     return jsonify([u.to_dict() for u in users])
 
+# ── Página Admin ──────────────────────────────────────────────────────────────
+@app.route('/admin')
+def admin_page():
+    user = current_user()
+    if not user or not user.is_admin:
+        return redirect(url_for('index'))
+    users = User.query.order_by(User.created_at.desc()).all()
+    return render_template('admin.html', users=users, current=user)
+
 # ── Blueprints ─────────────────────────────────────────────────────────────────
 from routes.entries import entries_bp
 from routes.parts   import parts_bp
