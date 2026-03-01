@@ -15,39 +15,60 @@
 <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=DM+Sans:wght@300;400;500;600&display=swap" rel="stylesheet">
 <style>
   /* ── Variáveis de cor — tema escuro (padrão) ──────────── */
+  /* ── TEMA ESCURO: fundo preto, bordas brancas, cores vivas ─ */
   :root {
-    --bg: #000000;
-    --surface: #111111;
-    --surface2: #1a1a1a;
-    --border: #333333;
-    --yellow: #FFD100;
-    --yellow-dim: rgba(255,209,0,0.10);
-    --yellow-border: rgba(255,209,0,0.30);
-    --green: #00e676;
-    --blue: #40c4ff;
-    --orange: #FF9800;
-    --red: #ff5252;
-    --text: #f0f0f0;
-    --muted: #444;
-    --muted2: #888;
+    --bg:           #000000;
+    --surface:      #0f0f0f;
+    --surface2:     #1c1c1c;
+    --border:       #ffffff;
+    --yellow:       #FFD100;
+    --yellow-dim:   #1c1700;
+    --yellow-border:#FFD100;
+    --blue-dim:     #001c26;
+    --blue-border:  #40c4ff;
+    --green:        #00e676;
+    --blue:         #40c4ff;
+    --orange:       #FF9800;
+    --red:          #ff5252;
+    --text:         #ffffff;
+    --muted:        #555;
+    --muted2:       #999;
+    --tag-ok-bg:    #003a1a;
+    --tag-warn-bg:  #3a1e00;
+    --tag-alert-bg: #3a0000;
+    --banner-red-bg:#3a0000;
+    --banner-red-br:#ff5252;
+    --banner-or-bg: #3a1e00;
+    --banner-or-br: #FF9800;
+    --overlay:      rgba(0,0,0,0.85);
   }
 
-  /* ── Variáveis de cor — tema claro ────────────────────── */
+  /* ── TEMA CLARO: fundo cinza, bordas pretas, cores vivas ─── */
   body.light {
-    --bg: #e8e8e8;
-    --surface: #ffffff;
-    --surface2: #f0f0f0;
-    --border: #1a1a1a;
-    --yellow: #c9a200;
-    --yellow-dim: rgba(201,162,0,0.10);
-    --yellow-border: #1a1a1a;
-    --green: #007a3d;
-    --blue: #0277bd;
-    --orange: #c43e00;
-    --red: #b71c1c;
-    --text: #0d0d0d;
-    --muted: #999;
-    --muted2: #555;
+    --bg:           #d0d0d0;
+    --surface:      #f5f5f5;
+    --surface2:     #e0e0e0;
+    --border:       #000000;
+    --yellow:       #b38a00;
+    --yellow-dim:   #fff8cc;
+    --yellow-border:#000000;
+    --blue-dim:     #cceeff;
+    --blue-border:  #000000;
+    --green:        #006b2e;
+    --blue:         #0260a8;
+    --orange:       #c94400;
+    --red:          #c0000a;
+    --text:         #000000;
+    --muted:        #aaaaaa;
+    --muted2:       #555555;
+    --tag-ok-bg:    #b8f5d4;
+    --tag-warn-bg:  #ffe5b4;
+    --tag-alert-bg: #ffd0d0;
+    --banner-red-bg:#ffd0d0;
+    --banner-red-br:#000000;
+    --banner-or-bg: #ffe5b4;
+    --banner-or-br: #000000;
+    --overlay:      rgba(0,0,0,0.60);
   }
 
   /* ── Botão toggle de tema ─────────────────────────────── */
@@ -83,7 +104,7 @@
     align-items: center;
   }
   .logo { font-family: 'Bebas Neue', sans-serif; font-size: 26px; color: #000; letter-spacing: 1px; line-height: 1; }
-  .logo-sub { font-size: 10px; font-weight: 600; color: rgba(0,0,0,0.5); letter-spacing: 2.5px; text-transform: uppercase; margin-top: 2px; }
+  .logo-sub { font-size: 10px; font-weight: 600; color: rgba(0,0,0,0.6); letter-spacing: 2.5px; text-transform: uppercase; margin-top: 2px; }
   .moto-icon { font-size: 26px; margin-left: auto; }
 
   /* ALERT BADGE on header */
@@ -204,7 +225,7 @@
     justify-content: space-between;
     align-items: center;
   }
-  .strip.blue-strip { background: rgba(64,196,255,0.07); border-color: rgba(64,196,255,0.2); }
+  .strip.blue-strip { background: var(--blue-dim); border-color: var(--blue-border); }
   .strip-label { font-size: 11px; letter-spacing: 1.5px; text-transform: uppercase; }
   .strip-label.y { color: var(--yellow); }
   .strip-label.b { color: var(--blue); }
@@ -400,9 +421,9 @@
     border-radius: 6px;
     padding: 3px 9px;
   }
-  .tag-ok    { background: rgba(0,230,118,0.12); color: var(--green); }
-  .tag-warn  { background: rgba(255,152,0,0.15); color: var(--orange); }
-  .tag-alert { background: rgba(255,82,82,0.15); color: var(--red); }
+  .tag-ok    { background: var(--tag-ok-bg);    color: var(--green); }
+  .tag-warn  { background: var(--tag-warn-bg);  color: var(--orange); }
+  .tag-alert { background: var(--tag-alert-bg); color: var(--red); }
 
   .part-body { padding: 0 16px 14px; display: flex; flex-direction: column; gap: 10px; }
 
@@ -459,8 +480,8 @@
     font-size: 13px;
     font-weight: 500;
   }
-  .alert-banner.red   { background: rgba(255,82,82,0.12); border: 1px solid rgba(255,82,82,0.3); color: var(--red); }
-  .alert-banner.orange{ background: rgba(255,152,0,0.1);  border: 1px solid rgba(255,152,0,0.3); color: var(--orange); }
+  .alert-banner.red   { background: var(--banner-red-bg); border: 1px solid var(--banner-red-br); color: var(--red); }
+  .alert-banner.orange{ background: var(--banner-or-bg);  border: 1px solid var(--banner-or-br);  color: var(--orange); }
   .alert-banner .ab-icon { font-size: 20px; flex-shrink: 0; }
   .alert-banner .ab-text { flex: 1; font-size: 12px; line-height: 1.5; }
   .alert-banner .ab-text strong { display: block; font-size: 13px; }
@@ -469,7 +490,7 @@
   .modal-overlay {
     display: none;
     position: fixed; inset: 0;
-    background: rgba(0,0,0,0.7);
+    background: var(--overlay);
     z-index: 200;
     align-items: flex-end;
     justify-content: center;
@@ -556,7 +577,7 @@
   .confirm-overlay {
     display: none;
     position: fixed; inset: 0;
-    background: rgba(0,0,0,0.75);
+    background: var(--overlay);
     z-index: 300;
     align-items: center;
     justify-content: center;
