@@ -168,9 +168,12 @@ def create_card_subscription():
         return jsonify({'error': 'Erro ao criar assinatura (HTTP {}). Tente novamente.'.format(status_code)}), 500
     except requests.Timeout:
         return jsonify({'error': 'Timeout ao conectar com Mercado Pago.'}), 500
+    except requests.exceptions.ConnectionError as e:
+        current_app.logger.error('MP Preapproval ConnectionError: {}'.format(e))
+        return jsonify({'error': 'Sem conexao com Mercado Pago. Verifique se o Railway permite saida de rede (egress). Detalhe: {}'.format(str(e)[:150])}), 500
     except requests.RequestException as e:
         current_app.logger.error('MP Preapproval RequestException: {}'.format(e))
-        return jsonify({'error': 'Erro de conexao: {}'.format(str(e)[:100])}), 500
+        return jsonify({'error': 'Erro de conexao: {}'.format(str(e)[:150])}), 500
 
 
 # ── API: Pix — cria pagamento unico ───────────────────────────────────────────
@@ -258,9 +261,12 @@ def create_pix_payment():
         return jsonify({'error': 'Erro ao gerar Pix (HTTP {}). Tente novamente.'.format(status_code)}), 500
     except requests.Timeout:
         return jsonify({'error': 'Timeout ao conectar com Mercado Pago.'}), 500
+    except requests.exceptions.ConnectionError as e:
+        current_app.logger.error('MP Pix ConnectionError: {}'.format(e))
+        return jsonify({'error': 'Sem conexao com Mercado Pago. Verifique se o Railway permite saida de rede (egress). Detalhe: {}'.format(str(e)[:150])}), 500
     except requests.RequestException as e:
         current_app.logger.error('MP Pix RequestException: {}'.format(e))
-        return jsonify({'error': 'Erro de conexao: {}'.format(str(e)[:100])}), 500
+        return jsonify({'error': 'Erro de conexao: {}'.format(str(e)[:150])}), 500
 
 
 # ── API: Pix — polling de status ──────────────────────────────────────────────
@@ -534,6 +540,15 @@ def debug_config():
         'PLAN_DAYS':         plan_days(),
     }
 
+    # Testa rede geral primeiro (httpbin nao requer auth)
+    try:
+        r0 = requests.get('https://httpbin.org/get', timeout=5)
+        result['rede_externa'] = 'OK (HTTP {})'.format(r0.status_code)
+    except requests.exceptions.ConnectionError as e:
+        result['rede_externa'] = 'BLOQUEADA — Railway egress desativado? Detalhe: {}'.format(str(e)[:150])
+    except Exception as e:
+        result['rede_externa'] = 'FALHOU: {}'.format(str(e)[:100])
+
     # Testa conexao com o MP
     if token:
         try:
@@ -550,6 +565,8 @@ def debug_config():
                 result['mp_user_email']= me.get('email')
             else:
                 result['mp_conexao_erro'] = r.text[:200]
+        except requests.exceptions.ConnectionError as e:
+            result['mp_conexao'] = 'BLOQUEADA: {}'.format(str(e)[:150])
         except Exception as e:
             result['mp_conexao'] = 'FALHOU: {}'.format(str(e)[:100])
     else:
