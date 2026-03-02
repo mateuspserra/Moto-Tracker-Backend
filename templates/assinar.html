@@ -162,6 +162,11 @@
     <div class="plan-icon">⭐</div>
     <div class="plan-title">Plano Pro</div>
     <div class="plan-subtitle">Controle completo da sua operação</div>
+    {% if is_sandbox %}
+    <div style="background:rgba(255,152,0,0.12);border:1px solid rgba(255,152,0,0.3);border-radius:8px;padding:8px 14px;margin-top:10px;font-size:12px;color:#FF9800;text-align:center">
+      ⚠️ <strong>MODO SANDBOX</strong> — Use cartões de teste do Mercado Pago
+    </div>
+    {% endif %}
   </div>
 
   {% if request.args.get('msg') == 'cancelado' %}
@@ -254,6 +259,15 @@
     Nenhuma cobrança durante os {{ trial_days }} dias de teste<br>
     Pagamento seguro via Mercado Pago · Cancele quando quiser
   </div>
+
+  {% if sub.mp_subscription_id and sub.status not in ("free", "cancelled", "expired") %}
+  <div style="text-align:center;margin-top:8px">
+    <button onclick="cancelarAssinatura()"
+      style="background:none;border:none;color:var(--muted2);font-size:12px;cursor:pointer;text-decoration:underline">
+      Cancelar minha assinatura
+    </button>
+  </div>
+  {% endif %}
 </div>
 
 <script>
@@ -269,7 +283,7 @@ async function iniciarPagamento() {
     if (!r.ok) {
       alert(data.error || 'Erro ao criar pagamento. Tente novamente.');
       btn.disabled = false;
-      btn.textContent = 'ASSINAR POR R$ {{ '%.2f'.format(price)|replace('.', ',') }}/MÊS';
+      btn.textContent = 'ASSINAR';
       return;
     }
 
@@ -284,6 +298,22 @@ async function iniciarPagamento() {
     alert('Erro de conexão. Verifique sua internet e tente novamente.');
     btn.disabled = false;
     btn.textContent = 'ASSINAR';
+  }
+}
+
+async function cancelarAssinatura() {
+  if (!confirm('Tem certeza que deseja cancelar sua assinatura? Voce continua com acesso ate o fim do periodo pago.')) return;
+  try {
+    const r = await fetch('/api/subscription/cancel', { method: 'POST' });
+    const data = await r.json();
+    if (r.ok) {
+      alert('Assinatura cancelada. Voce continua com acesso ate o fim do periodo.');
+      window.location.reload();
+    } else {
+      alert(data.error || 'Erro ao cancelar.');
+    }
+  } catch(e) {
+    alert('Erro de conexao. Tente novamente.');
   }
 }
 </script>
