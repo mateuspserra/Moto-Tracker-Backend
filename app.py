@@ -6,6 +6,8 @@ Dados separados por usuário. Admin vê todos.
 
 import os, secrets
 from flask import Flask, render_template, redirect, url_for, request, session, jsonify
+
+TRIAL_DAYS = int(os.environ.get('TRIAL_DAYS', '7'))
 from models import db, User
 from authlib.integrations.flask_client import OAuth
 
