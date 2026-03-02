@@ -1,83 +1,100 @@
-from flask import Blueprint, jsonify, request, session
-from models import db, Part, Troca, User
-from datetime import date
+from flask import Blueprint, request, jsonify, current_app
+from models import db, Part
 
 parts_bp = Blueprint('parts', __name__)
 
-def get_uid():
-    return session.get('user_id')
-
-def is_admin():
-    u = User.query.get(get_uid())
-    return u and u.is_admin
 
 @parts_bp.route('', methods=['GET'])
-def get_parts():
-    uid = get_uid()
-    target = request.args.get('user_id', type=int)
-    if is_admin() and target:
-        parts = Part.query.filter_by(user_id=target).order_by(Part.created_at).all()
-    else:
-        parts = Part.query.filter_by(user_id=uid).order_by(Part.created_at).all()
-    return jsonify([p.to_dict() for p in parts])
+def list_parts():
+    jwt_required = current_app.jwt_required
+
+    @jwt_required
+    def _inner():
+        user = current_app.current_user()
+        parts = Part.query.filter_by(user_id=user.id).order_by(Part.name).all()
+        return jsonify([p.to_dict() for p in parts])
+
+    return _inner()
+
 
 @parts_bp.route('', methods=['POST'])
-def add_part():
-    uid      = get_uid()
-    data     = request.get_json()
-    name     = data.get('name', '').strip()
-    base_km  = float(data.get('baseKm', 0))
-    interval = float(data.get('interval', 0))
-    warn_pct = int(data.get('warnPct', 20))
-    today    = date.today().isoformat()
-    if not name or interval < 100:
-        return jsonify({'error': 'Dados inválidos'}), 400
-    part = Part(user_id=uid, name=name, base_km=base_km,
-                interval=interval, warn_pct=warn_pct, added_date=today)
-    db.session.add(part)
-    db.session.flush()
-    if base_km > 0:
-        db.session.add(Troca(part_id=part.id, date=today, km=base_km))
-    db.session.commit()
-    return jsonify(part.to_dict()), 201
+def create_part():
+    jwt_required = current_app.jwt_required
+
+    @jwt_required
+    def _inner():
+        user = current_app.current_user()
+        data = request.get_json() or {}
+        part = Part(
+            user_id=user.id,
+            name=data.get('name', ''),
+            interval_km=float(data.get('interval_km', 0)),
+            last_troca_km=float(data.get('last_troca_km', 0)),
+            warn_pct=int(data.get('warn_pct', 20)),
+            last_troca_date=data.get('last_troca_date', ''),
+            note=data.get('note', ''),
+        )
+        db.session.add(part)
+        db.session.commit()
+        return jsonify(part.to_dict()), 201
+
+    return _inner()
+
 
 @parts_bp.route('/<int:part_id>', methods=['PUT'])
 def update_part(part_id):
-    uid  = get_uid()
-    part = Part.query.get_or_404(part_id)
-    if part.user_id != uid and not is_admin():
-        return jsonify({'error': 'Acesso negado'}), 403
-    data = request.get_json()
-    if 'name'     in data: part.name     = data['name'].strip()
-    if 'baseKm'   in data: part.base_km  = float(data['baseKm'])
-    if 'interval' in data: part.interval = float(data['interval'])
-    if 'warnPct'  in data: part.warn_pct = int(data['warnPct'])
-    db.session.commit()
-    return jsonify(part.to_dict())
+    jwt_required = current_app.jwt_required
+
+    @jwt_required
+    def _inner():
+        user = current_app.current_user()
+        part = Part.query.filter_by(id=part_id, user_id=user.id).first()
+        if not part:
+            return jsonify({'error': 'Peça não encontrada'}), 404
+        data = request.get_json() or {}
+        if 'name'            in data: part.name            = data['name']
+        if 'interval_km'     in data: part.interval_km     = float(data['interval_km'])
+        if 'last_troca_km'   in data: part.last_troca_km   = float(data['last_troca_km'])
+        if 'warn_pct'        in data: part.warn_pct        = int(data['warn_pct'])
+        if 'last_troca_date' in data: part.last_troca_date = data['last_troca_date']
+        if 'note'            in data: part.note            = data['note']
+        db.session.commit()
+        return jsonify(part.to_dict())
+
+    return _inner()
+
 
 @parts_bp.route('/<int:part_id>', methods=['DELETE'])
 def delete_part(part_id):
-    uid  = get_uid()
-    part = Part.query.get_or_404(part_id)
-    if part.user_id != uid and not is_admin():
-        return jsonify({'error': 'Acesso negado'}), 403
-    db.session.delete(part)
-    db.session.commit()
-    return jsonify({'ok': True})
+    jwt_required = current_app.jwt_required
+
+    @jwt_required
+    def _inner():
+        user = current_app.current_user()
+        part = Part.query.filter_by(id=part_id, user_id=user.id).first()
+        if not part:
+            return jsonify({'error': 'Peça não encontrada'}), 404
+        db.session.delete(part)
+        db.session.commit()
+        return jsonify({'ok': True})
+
+    return _inner()
+
 
 @parts_bp.route('/<int:part_id>/troca', methods=['POST'])
 def registrar_troca(part_id):
-    uid  = get_uid()
-    part = Part.query.get_or_404(part_id)
-    if part.user_id != uid and not is_admin():
-        return jsonify({'error': 'Acesso negado'}), 403
-    data  = request.get_json()
-    km    = float(data.get('km', 0))
-    today = date.today().isoformat()
-    if km <= 0:
-        return jsonify({'error': 'KM inválido'}), 400
-    db.session.add(Troca(part_id=part.id, date=today, km=km))
-    part.base_km    = km
-    part.added_date = today
-    db.session.commit()
-    return jsonify(part.to_dict())
+    jwt_required = current_app.jwt_required
+
+    @jwt_required
+    def _inner():
+        user = current_app.current_user()
+        part = Part.query.filter_by(id=part_id, user_id=user.id).first()
+        if not part:
+            return jsonify({'error': 'Peça não encontrada'}), 404
+        data = request.get_json() or {}
+        part.last_troca_km   = float(data.get('km', part.last_troca_km))
+        part.last_troca_date = data.get('date', part.last_troca_date)
+        db.session.commit()
+        return jsonify(part.to_dict())
+
+    return _inner()

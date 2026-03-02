@@ -1,46 +1,69 @@
-from flask import Blueprint, jsonify, request, session
-from models import db, Entry, User
+from flask import Blueprint, request, jsonify, current_app
+from models import db, Entry
 
 entries_bp = Blueprint('entries', __name__)
 
-def get_uid():
-    return session.get('user_id')
 
-def is_admin():
-    u = User.query.get(get_uid())
-    return u and u.is_admin
+def _jwt_required():
+    return current_app.jwt_required
+
+
+def _current_user():
+    return current_app.current_user()
+
 
 @entries_bp.route('', methods=['GET'])
-def get_entries():
-    uid = get_uid()
-    # Admin pode ver todos passando ?user_id=X
-    target = request.args.get('user_id', type=int)
-    if is_admin() and target:
-        entries = Entry.query.filter_by(user_id=target).order_by(Entry.date.desc()).all()
-    else:
-        entries = Entry.query.filter_by(user_id=uid).order_by(Entry.date.desc()).all()
-    return jsonify([e.to_dict() for e in entries])
+def list_entries():
+    jwt_required = current_app.jwt_required
+
+    @jwt_required
+    def _inner():
+        user = current_app.current_user()
+        entries = (
+            Entry.query
+            .filter_by(user_id=user.id)
+            .order_by(Entry.date.desc(), Entry.id.desc())
+            .all()
+        )
+        return jsonify([e.to_dict() for e in entries])
+
+    return _inner()
+
 
 @entries_bp.route('', methods=['POST'])
-def add_entry():
-    uid  = get_uid()
-    data = request.get_json()
-    date  = data.get('date')
-    valor = float(data.get('valor', 0))
-    trip  = float(data.get('trip', 0))
-    if not date or valor < 0:
-        return jsonify({'error': 'Dados inválidos'}), 400
-    entry = Entry(user_id=uid, date=date, valor=valor, km=trip, trip=trip)
-    db.session.add(entry)
-    db.session.commit()
-    return jsonify(entry.to_dict()), 201
+def create_entry():
+    jwt_required = current_app.jwt_required
+
+    @jwt_required
+    def _inner():
+        user = current_app.current_user()
+        data = request.get_json() or {}
+        entry = Entry(
+            user_id=user.id,
+            date=data.get('date', ''),
+            trip=float(data.get('trip', 0)),
+            valor=float(data.get('valor', 0)),
+            note=data.get('note', ''),
+        )
+        db.session.add(entry)
+        db.session.commit()
+        return jsonify(entry.to_dict()), 201
+
+    return _inner()
+
 
 @entries_bp.route('/<int:entry_id>', methods=['DELETE'])
 def delete_entry(entry_id):
-    uid   = get_uid()
-    entry = Entry.query.get_or_404(entry_id)
-    if entry.user_id != uid and not is_admin():
-        return jsonify({'error': 'Acesso negado'}), 403
-    db.session.delete(entry)
-    db.session.commit()
-    return jsonify({'ok': True})
+    jwt_required = current_app.jwt_required
+
+    @jwt_required
+    def _inner():
+        user = current_app.current_user()
+        entry = Entry.query.filter_by(id=entry_id, user_id=user.id).first()
+        if not entry:
+            return jsonify({'error': 'Registro não encontrado'}), 404
+        db.session.delete(entry)
+        db.session.commit()
+        return jsonify({'ok': True})
+
+    return _inner()
