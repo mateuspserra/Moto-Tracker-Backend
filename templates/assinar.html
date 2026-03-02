@@ -261,9 +261,9 @@
 
     <div class="plan-price-card">
       <div style="font-size:10px;text-transform:uppercase;letter-spacing:2px;color:var(--muted2);margin-bottom:4px">Após o período grátis</div>
-      <div class="plan-price">R$ {{ '%.2f'.format(price)|replace('.', ',') }}</div>
+      <div class="plan-price">R$ {{ '%.2f'|format(price)|replace('.', ',') }}</div>
       <div class="plan-period">por mês · cobrado automaticamente via Mercado Pago</div>
-      <div class="plan-per-day">≈ R$ {{ '%.2f'.format(price/30)|replace('.', ',') }} por dia · cancele quando quiser</div>
+      <div class="plan-per-day">≈ R$ {{ '%.2f'|format(price/30)|replace('.', ',') }} por dia · cancele quando quiser</div>
     </div>
 
     <div class="features-card">
@@ -318,7 +318,7 @@
   <!-- Painel Pix -->
   <div class="method-panel" id="panelPix">
     <div class="pix-highlight">
-      <div class="pix-price">R$ {{ '%.2f'.format(price)|replace('.', ',') }}</div>
+      <div class="pix-price">R$ {{ '%.2f'|format(price)|replace('.', ',') }}</div>
       <div class="pix-label">pagamento único — {{ 30 }} dias de acesso Pro</div>
       <div class="pix-note">
         QR Code gerado aqui na tela.<br>
