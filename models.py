@@ -152,21 +152,26 @@ class Subscription(db.Model):
 
     @property
     def is_pro(self):
-        """True se Pro ativo (pago) ou trial ainda válido."""
+        # Admin tem acesso Pro vitalicio
+        if self.user and self.user.is_admin:
+            return True
         from datetime import date
-        if self.status in ('active', 'trial') and self.expiry_date:
+        if self.status in ("active", "trial") and self.expiry_date:
             return self.expiry_date >= date.today()
         return False
 
     @property
     def is_trial(self):
-        """True se ainda está no período de teste gratuito."""
+        if self.user and self.user.is_admin:
+            return False
         from datetime import date
-        return self.status == 'trial' and self.expiry_date and self.expiry_date >= date.today()
+        return self.status == "trial" and self.expiry_date and self.expiry_date >= date.today()
 
     @property
     def days_remaining(self):
-        """Dias restantes na assinatura ou trial."""
+        # Admin: -1 = vitalicio
+        if self.user and self.user.is_admin:
+            return -1
         from datetime import date
         if self.expiry_date:
             diff = (self.expiry_date - date.today()).days
@@ -174,11 +179,13 @@ class Subscription(db.Model):
         return 0
 
     def to_dict(self):
+        lifetime = bool(self.user and self.user.is_admin)
         return {
-            'plan':           self.plan,
-            'status':         self.status,
-            'is_pro':         self.is_pro,
-            'is_trial':       self.is_trial,
-            'days_remaining': self.days_remaining,
-            'expiry_date':    self.expiry_date.isoformat() if self.expiry_date else None,
+            "plan":           "pro" if lifetime else self.plan,
+            "status":         "lifetime" if lifetime else self.status,
+            "is_pro":         self.is_pro,
+            "is_trial":       self.is_trial,
+            "days_remaining": self.days_remaining,
+            "expiry_date":    None if lifetime else (
+                              self.expiry_date.isoformat() if self.expiry_date else None),
         }

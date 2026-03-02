@@ -831,6 +831,8 @@ async function renderTrialBanner() {
     const r    = await fetch('/api/subscription/status');
     const sub  = await r.json();
 
+    // Nao mostra nada para admin (acesso vitalicio)
+    if (sub.status === 'lifetime') { container.innerHTML = ''; return; }
     // Só mostra se estiver no trial ativo
     if (sub.is_trial && sub.days_remaining >= 0) {
       const days = sub.days_remaining;
@@ -925,6 +927,24 @@ init();
       if (bd) bd.style.display = 'inline-block';
       const al = document.getElementById('adminLinkSidebar');
       if (al) al.style.display = 'flex';
+    }
+    // badge de plano na sidebar
+    const pb = document.getElementById('sidebarPlanBadge');
+    if (pb && user.subscription) {
+      const sub = user.subscription;
+      if (user.is_admin) {
+        pb.textContent = 'PRO VITALICIO';
+        pb.className = 'sidebar-plan-badge pro';
+        pb.style.display = 'inline-block';
+      } else if (sub.is_pro) {
+        pb.textContent = sub.is_trial ? 'TRIAL PRO' : 'PRO ATIVO';
+        pb.className = 'sidebar-plan-badge pro';
+        pb.style.display = 'inline-block';
+      } else {
+        pb.textContent = 'PLANO FREE';
+        pb.className = 'sidebar-plan-badge free';
+        pb.style.display = 'inline-block';
+      }
     }
   } catch(e) {}
 })();
