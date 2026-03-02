@@ -30,6 +30,7 @@ def create_part():
             name=data.get('name', ''),
             interval_km=float(data.get('interval_km', 0)),
             last_troca_km=float(data.get('last_troca_km', 0)),
+            km_app_at_troca=float(data.get('km_app_at_troca', 0)),
             warn_pct=int(data.get('warn_pct', 20)),
             last_troca_date=data.get('last_troca_date', ''),
             note=data.get('note', ''),
@@ -93,6 +94,7 @@ def registrar_troca(part_id):
             return jsonify({'error': 'Peça não encontrada'}), 404
         data = request.get_json() or {}
         part.last_troca_km   = float(data.get('km', part.last_troca_km))
+        part.km_app_at_troca = float(data.get('km_app_at_troca', part.km_app_at_troca))
         part.last_troca_date = data.get('date', part.last_troca_date)
         db.session.commit()
         return jsonify(part.to_dict())

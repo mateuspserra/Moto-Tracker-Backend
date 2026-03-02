@@ -64,6 +64,7 @@ class Part(db.Model):
     name            = db.Column(db.String(120), nullable=False)
     interval_km     = db.Column(db.Float, default=0.0)
     last_troca_km   = db.Column(db.Float, default=0.0)
+    km_app_at_troca = db.Column(db.Float, default=0.0)
     warn_pct        = db.Column(db.Integer, default=20)
     last_troca_date = db.Column(db.String(10), default='')
     note            = db.Column(db.String(300), default='')
@@ -71,13 +72,14 @@ class Part(db.Model):
 
     def to_dict(self):
         return {
-            'id':              self.id,
-            'name':            self.name,
-            'interval_km':     self.interval_km,
-            'last_troca_km':   self.last_troca_km,
-            'warn_pct':        self.warn_pct,
-            'last_troca_date': self.last_troca_date,
-            'note':            self.note,
+            'id':               self.id,
+            'name':             self.name,
+            'interval_km':      self.interval_km,
+            'last_troca_km':    self.last_troca_km,
+            'km_app_at_troca':  self.km_app_at_troca,
+            'warn_pct':         self.warn_pct,
+            'last_troca_date':  self.last_troca_date,
+            'note':             self.note,
         }
 
 
