@@ -198,6 +198,7 @@ def run_migration():
             conn.execute(text("ALTER TABLE gastos ADD COLUMN IF NOT EXISTS litros FLOAT DEFAULT 0.0"))
             conn.execute(text("ALTER TABLE gastos ADD COLUMN IF NOT EXISTS km_odometro FLOAT DEFAULT 0.0"))
             conn.execute(text("ALTER TABLE parts  ADD COLUMN IF NOT EXISTS warn_pct INTEGER DEFAULT 20"))
+            conn.execute(text("ALTER TABLE parts  ADD COLUMN IF NOT EXISTS km_app_at_troca FLOAT DEFAULT 0.0"))
             conn.commit()
         return jsonify({'ok': True, 'msg': 'Migração concluída com sucesso!'})
     except Exception as e:
