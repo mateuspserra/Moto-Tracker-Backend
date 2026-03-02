@@ -183,3 +183,22 @@ with app.app_context():
 
 if __name__ == '__main__':
     app.run(debug=True, host='0.0.0.0', port=int(os.environ.get('PORT', 5000)))
+
+
+# ── Migração manual (só admin) ─────────────────────────────────────────────────
+@app.route('/api/admin/migrate', methods=['POST'])
+@jwt_required
+def run_migration():
+    user = current_user()
+    if not user or not user.is_admin:
+        return jsonify({'error': 'Acesso negado'}), 403
+    try:
+        with db.engine.connect() as conn:
+            from sqlalchemy import text
+            conn.execute(text("ALTER TABLE gastos ADD COLUMN IF NOT EXISTS litros FLOAT DEFAULT 0.0"))
+            conn.execute(text("ALTER TABLE gastos ADD COLUMN IF NOT EXISTS km_odometro FLOAT DEFAULT 0.0"))
+            conn.execute(text("ALTER TABLE parts  ADD COLUMN IF NOT EXISTS warn_pct INTEGER DEFAULT 20"))
+            conn.commit()
+        return jsonify({'ok': True, 'msg': 'Migração concluída com sucesso!'})
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
