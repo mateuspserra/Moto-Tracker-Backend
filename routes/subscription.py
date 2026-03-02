@@ -1,12 +1,20 @@
 """
-routes/subscription.py — Assinaturas com Mercado Pago (Preapproval)
+routes/subscription.py — Gateway completo Mercado Pago (Preapproval / Assinatura Recorrente)
 
-Fluxo:
-  1. Usuário se cadastra → plano Free, SEM trial
-  2. Clica em Assinar → cria Preapproval no MP com free_trial de 7 dias
-  3. Cadastra cartão ou Pix no MP → trial de 7 dias ativado
-  4. Após 7 dias, MP cobra R$ 12,90 automaticamente todo mês
-  5. Webhook notifica o servidor e atualiza o banco
+Fluxo completo:
+  1. Usuário clica em Assinar → POST /api/subscription/create
+  2. Backend cria Preapproval no MP com free_trial de TRIAL_DAYS dias
+  3. Retorna init_point (prod) ou sandbox_init_point (sandbox)
+  4. Usuário é redirecionado para o checkout do MP
+  5. Usuário cadastra cartão → MP notifica via webhook (authorized)
+  6. Backend ativa trial por TRIAL_DAYS dias
+  7. Após trial, MP cobra R$ PLAN_PRICE/mês → webhook (payment approved)
+  8. Backend estende assinatura por PLAN_DAYS dias
+  9. Se cancelar → webhook (cancelled) → marca como cancelado
+
+Webhook aceita dois formatos:
+  - IPN antigo: GET/POST com query string ?topic=...&id=...
+  - Notifications v2: POST JSON com {"type": "...", "data": {"id": "..."}}
 """
 
 import os
@@ -21,11 +29,13 @@ from models import db, User, Subscription
 subscription_bp = Blueprint('subscription', __name__)
 
 MP_ACCESS_TOKEN   = os.environ.get('MP_ACCESS_TOKEN', '')
+MP_PUBLIC_KEY     = os.environ.get('MP_PUBLIC_KEY', '')
 MP_WEBHOOK_SECRET = os.environ.get('MP_WEBHOOK_SECRET', '')
 PLAN_PRICE        = float(os.environ.get('PLAN_PRICE', '12.90'))
 PLAN_DAYS         = int(os.environ.get('PLAN_DAYS', '30'))
 TRIAL_DAYS        = int(os.environ.get('TRIAL_DAYS', '7'))
-APP_URL           = os.environ.get('APP_URL', 'http://localhost:5000')
+APP_URL           = os.environ.get('APP_URL', 'http://localhost:5000').rstrip('/')
+MP_SANDBOX        = os.environ.get('MP_SANDBOX', 'false').lower() == 'true'
 MP_API            = 'https://api.mercadopago.com'
 
 
@@ -38,7 +48,6 @@ def mp_headers():
 
 
 def get_or_create_subscription(user):
-    """Garante registro de assinatura — padrão Free, sem trial."""
     sub = user.subscription
     if not sub:
         sub = Subscription(user_id=user.id, plan='free', status='free')
@@ -47,7 +56,7 @@ def get_or_create_subscription(user):
     return sub
 
 
-# ── Páginas ────────────────────────────────────────────────────────────────────
+# ── Paginas ────────────────────────────────────────────────────────────────────
 
 @subscription_bp.route('/assinar')
 def assinar():
@@ -57,7 +66,8 @@ def assinar():
     user = User.query.get(uid)
     sub  = get_or_create_subscription(user)
     return render_template('assinar.html', user=user, sub=sub,
-                           price=PLAN_PRICE, trial_days=TRIAL_DAYS)
+                           price=PLAN_PRICE, trial_days=TRIAL_DAYS,
+                           is_sandbox=MP_SANDBOX)
 
 
 @subscription_bp.route('/assinar/sucesso')
@@ -76,34 +86,25 @@ def assinar_cancelado():
     return redirect(url_for('subscription.assinar') + '?msg=cancelado')
 
 
-# ── API: criar Preapproval com trial ──────────────────────────────────────────
+# ── API: criar Preapproval ─────────────────────────────────────────────────────
 
 @subscription_bp.route('/api/subscription/create', methods=['POST'])
 def create_payment():
-    """
-    Cria uma assinatura recorrente (Preapproval) no Mercado Pago.
-
-    O plano inclui free_trial de TRIAL_DAYS dias:
-    - O usuário cadastra o cartão hoje
-    - Não é cobrado nada agora
-    - Após TRIAL_DAYS dias, o MP cobra R$ 12,90 automaticamente
-    - E continua cobrando todo mês
-
-    O trial SÓ começa quando o usuário cadastra o cartão/método de pagamento.
-    """
     uid = session.get('user_id')
     if not uid:
-        return jsonify({'error': 'Não autenticado'}), 401
+        return jsonify({'error': 'Nao autenticado'}), 401
 
     user = User.query.get(uid)
     if not user:
-        return jsonify({'error': 'Usuário não encontrado'}), 404
+        return jsonify({'error': 'Usuario nao encontrado'}), 404
 
     if not MP_ACCESS_TOKEN:
-        return jsonify({'error': 'MP_ACCESS_TOKEN não configurado'}), 500
+        return jsonify({'error': 'Pagamentos nao configurados. Contate o suporte.'}), 500
+
+    sub = get_or_create_subscription(user)
 
     payload = {
-        'reason': f'Moto Tracker Pro — {TRIAL_DAYS} dias grátis, depois R$ {PLAN_PRICE:.2f}/mês',
+        'reason': f'Moto Tracker Pro — {TRIAL_DAYS} dias gratis, depois R$ {PLAN_PRICE:.2f}/mes',
         'external_reference': str(user.id),
         'payer_email': user.email,
         'auto_recurring': {
@@ -111,7 +112,6 @@ def create_payment():
             'frequency_type':     'months',
             'transaction_amount': PLAN_PRICE,
             'currency_id':        'BRL',
-            # Trial gratuito: só começa ao cadastrar pagamento
             'free_trial': {
                 'frequency':      TRIAL_DAYS,
                 'frequency_type': 'days',
@@ -127,77 +127,96 @@ def create_payment():
             f'{MP_API}/preapproval',
             json=payload,
             headers=mp_headers(),
-            timeout=10,
+            timeout=15,
         )
         r.raise_for_status()
         data = r.json()
 
-        # Salva o ID do preapproval (status ainda 'pending' até cadastrar cartão)
-        sub = get_or_create_subscription(user)
         sub.mp_subscription_id = data.get('id')
         db.session.commit()
 
-        return jsonify({'init_point': data['init_point']})
+        # Sandbox usa sandbox_init_point; producao usa init_point
+        if MP_SANDBOX:
+            checkout_url = data.get('sandbox_init_point') or data.get('init_point')
+        else:
+            checkout_url = data.get('init_point')
 
-    except requests.RequestException as e:
-        body = getattr(getattr(e, 'response', None), 'text', '')
-        current_app.logger.error(f'MP Preapproval error: {e} — {body}')
+        current_app.logger.info(
+            f'Preapproval criado: id={data.get("id")} user={user.id} sandbox={MP_SANDBOX}'
+        )
+        return jsonify({'init_point': checkout_url, 'preapproval_id': data.get('id')})
+
+    except requests.HTTPError as e:
+        body = e.response.text if e.response else ''
+        current_app.logger.error(f'MP Preapproval HTTPError: {e} — {body}')
+        if e.response is not None and e.response.status_code == 401:
+            return jsonify({'error': 'Credenciais do Mercado Pago invalidas.'}), 500
         return jsonify({'error': 'Erro ao criar assinatura. Tente novamente.'}), 500
+    except requests.Timeout:
+        return jsonify({'error': 'Timeout ao conectar com Mercado Pago. Tente novamente.'}), 500
+    except requests.RequestException as e:
+        current_app.logger.error(f'MP Preapproval RequestException: {e}')
+        return jsonify({'error': 'Erro de conexao. Tente novamente.'}), 500
 
 
 # ── Webhook ────────────────────────────────────────────────────────────────────
 
-@subscription_bp.route('/api/subscription/webhook', methods=['POST'])
+@subscription_bp.route('/api/subscription/webhook', methods=['GET', 'POST'])
 def webhook():
     """
-    MP notifica esta rota em dois casos:
-      subscription_preapproval → mudança de status (authorized/paused/cancelled)
-      payment                  → cobrança mensal processada (approved/rejected)
+    Aceita dois formatos de notificacao do MP:
+    - IPN legado: query string ?topic=...&id=...
+    - Notifications v2: POST JSON {"type": "...", "data": {"id": "..."}}
     """
-    if MP_WEBHOOK_SECRET:
+    # Validacao de assinatura (opcional, se MP_WEBHOOK_SECRET estiver configurado)
+    if MP_WEBHOOK_SECRET and request.method == 'POST':
         sig_header = request.headers.get('x-signature', '')
-        ts_header  = request.headers.get('x-request-id', '')
+        req_id     = request.headers.get('x-request-id', '')
         if sig_header:
             parts    = dict(p.split('=', 1) for p in sig_header.split(',') if '=' in p)
             ts       = parts.get('ts', '')
             v1       = parts.get('v1', '')
-            manifest = f'id:{request.args.get("data.id", "")};request-id:{ts_header};ts:{ts};'
+            data_id  = request.args.get('data.id', '')
+            manifest = f'id:{data_id};request-id:{req_id};ts:{ts};'
             expected = hmac.new(
                 MP_WEBHOOK_SECRET.encode(),
                 manifest.encode(),
                 hashlib.sha256
             ).hexdigest()
             if not hmac.compare_digest(expected, v1):
-                current_app.logger.warning('Webhook MP: assinatura inválida')
+                current_app.logger.warning('Webhook MP: assinatura invalida')
                 return jsonify({'ok': False}), 401
 
-    data   = request.get_json(silent=True) or {}
-    topic  = data.get('type', '')
-    obj_id = data.get('data', {}).get('id')
+    # Detecta formato
+    topic  = request.args.get('topic', '') or request.args.get('type', '')
+    obj_id = request.args.get('id', '')
 
-    current_app.logger.info(f'MP Webhook: type={topic} id={obj_id}')
+    body = request.get_json(silent=True) or {}
+    if not topic and body:
+        topic  = body.get('type', '')
+        obj_id = str(body.get('data', {}).get('id', ''))
 
-    if topic == 'subscription_preapproval':
+    current_app.logger.info(f'MP Webhook: topic={topic!r} id={obj_id!r}')
+
+    if topic in ('subscription_preapproval', 'preapproval'):
         _process_preapproval(obj_id)
     elif topic == 'payment':
         _process_payment(obj_id)
+    # outros topics (merchant_order etc) sao ignorados silenciosamente
 
     return jsonify({'ok': True}), 200
 
 
-def _process_preapproval(preapproval_id):
-    """
-    Chamado quando o usuário cadastra (ou cancela) o método de pagamento.
+# ── Handlers internos ──────────────────────────────────────────────────────────
 
-    authorized → cartão cadastrado → ativa trial de TRIAL_DAYS dias
-    paused     → cobrança falhou
-    cancelled  → usuário cancelou
-    """
+def _process_preapproval(preapproval_id):
     if not preapproval_id:
         return
     try:
-        r = requests.get(f'{MP_API}/preapproval/{preapproval_id}',
-                         headers=mp_headers(), timeout=10)
+        r = requests.get(
+            f'{MP_API}/preapproval/{preapproval_id}',
+            headers=mp_headers(), timeout=10
+        )
         r.raise_for_status()
         pa = r.json()
     except Exception as e:
@@ -211,6 +230,7 @@ def _process_preapproval(preapproval_id):
     try:
         user_id = int(user_id_str)
     except (ValueError, TypeError):
+        current_app.logger.warning(f'external_reference invalido: {user_id_str!r}')
         return
 
     user = User.query.get(user_id)
@@ -223,33 +243,28 @@ def _process_preapproval(preapproval_id):
     today = date.today()
 
     if mp_status == 'authorized':
-        # Cartão cadastrado → ativa trial agora
         sub.plan        = 'pro'
         sub.status      = 'trial'
         sub.expiry_date = today + timedelta(days=TRIAL_DAYS)
-        current_app.logger.info(f'Trial ativado: user={user_id} até {sub.expiry_date}')
-
+        current_app.logger.info(f'Trial ativado: user={user_id} ate {sub.expiry_date}')
     elif mp_status == 'paused':
         sub.status = 'paused'
-
+        current_app.logger.info(f'Assinatura pausada: user={user_id}')
     elif mp_status == 'cancelled':
         sub.status = 'cancelled'
+        current_app.logger.info(f'Assinatura cancelada: user={user_id}')
 
     db.session.commit()
 
 
 def _process_payment(payment_id):
-    """
-    Cobrança mensal processada pelo MP após o trial.
-
-    approved → estende assinatura por mais PLAN_DAYS dias
-    rejected/cancelled → marca como expirado
-    """
     if not payment_id:
         return
     try:
-        r = requests.get(f'{MP_API}/v1/payments/{payment_id}',
-                         headers=mp_headers(), timeout=10)
+        r = requests.get(
+            f'{MP_API}/v1/payments/{payment_id}',
+            headers=mp_headers(), timeout=10
+        )
         r.raise_for_status()
         payment = r.json()
     except Exception as e:
@@ -263,6 +278,7 @@ def _process_payment(payment_id):
     try:
         user_id = int(user_id_str)
     except (ValueError, TypeError):
+        current_app.logger.warning(f'external_reference invalido no pagamento: {user_id_str!r}')
         return
 
     user = User.query.get(user_id)
@@ -273,17 +289,22 @@ def _process_payment(payment_id):
     today = date.today()
 
     if mp_status == 'approved':
-        base            = sub.expiry_date if (sub.expiry_date and sub.expiry_date > today) else today
+        base = sub.expiry_date if (sub.expiry_date and sub.expiry_date > today) else today
         sub.plan              = 'pro'
         sub.status            = 'active'
         sub.expiry_date       = base + timedelta(days=PLAN_DAYS)
         sub.last_payment_date = today
         sub.mp_payer_email    = payer_email
-        current_app.logger.info(f'Pagamento aprovado: user={user_id} até {sub.expiry_date}')
-
+        current_app.logger.info(
+            f'Pagamento aprovado: user={user_id} R${payment.get("transaction_amount")} ate {sub.expiry_date}'
+        )
     elif mp_status in ('rejected', 'cancelled', 'refunded', 'charged_back'):
         sub.status = 'expired'
-        current_app.logger.info(f'Pagamento falhou: user={user_id} status={mp_status}')
+        current_app.logger.info(
+            f'Pagamento falhou: user={user_id} status={mp_status} detalhe={payment.get("status_detail","")}'
+        )
+    elif mp_status == 'pending':
+        current_app.logger.info(f'Pagamento pendente: user={user_id}')
 
     db.session.commit()
 
@@ -294,15 +315,58 @@ def _process_payment(payment_id):
 def subscription_status():
     uid = session.get('user_id')
     if not uid:
-        return jsonify({'error': 'Não autenticado'}), 401
+        return jsonify({'error': 'Nao autenticado'}), 401
     user = User.query.get(uid)
     if not user:
-        return jsonify({'error': 'Não encontrado'}), 404
+        return jsonify({'error': 'Nao encontrado'}), 404
     sub = get_or_create_subscription(user)
     return jsonify(sub.to_dict())
 
 
-# ── Admin: ativar manualmente ──────────────────────────────────────────────────
+# ── API: cancelar assinatura ───────────────────────────────────────────────────
+
+@subscription_bp.route('/api/subscription/cancel', methods=['POST'])
+def cancel_subscription():
+    """Cancela a assinatura no MP. Acesso continua ate fim do periodo pago."""
+    uid = session.get('user_id')
+    if not uid:
+        return jsonify({'error': 'Nao autenticado'}), 401
+
+    user = User.query.get(uid)
+    if not user:
+        return jsonify({'error': 'Usuario nao encontrado'}), 404
+
+    sub = get_or_create_subscription(user)
+
+    if not sub.mp_subscription_id:
+        return jsonify({'error': 'Nenhuma assinatura ativa encontrada.'}), 400
+
+    if not MP_ACCESS_TOKEN:
+        return jsonify({'error': 'Pagamentos nao configurados.'}), 500
+
+    try:
+        r = requests.patch(
+            f'{MP_API}/preapproval/{sub.mp_subscription_id}',
+            json={'status': 'cancelled'},
+            headers=mp_headers(),
+            timeout=10,
+        )
+        r.raise_for_status()
+        sub.status = 'cancelled'
+        db.session.commit()
+        current_app.logger.info(f'Cancelamento pelo usuario: user={user.id}')
+        return jsonify({'ok': True})
+
+    except requests.HTTPError as e:
+        body = e.response.text if e.response else ''
+        current_app.logger.error(f'Erro ao cancelar no MP: {e} — {body}')
+        return jsonify({'error': 'Erro ao cancelar. Tente novamente.'}), 500
+    except requests.RequestException as e:
+        current_app.logger.error(f'Erro de conexao ao cancelar: {e}')
+        return jsonify({'error': 'Erro de conexao. Tente novamente.'}), 500
+
+
+# ── Admin: ativar Pro manualmente ─────────────────────────────────────────────
 
 @subscription_bp.route('/api/admin/subscription/activate', methods=['POST'])
 def admin_activate():
@@ -311,13 +375,13 @@ def admin_activate():
     if not admin or not admin.is_admin:
         return jsonify({'error': 'Acesso negado'}), 403
 
-    data      = request.get_json()
+    data      = request.get_json() or {}
     target_id = data.get('user_id')
     days      = int(data.get('days', PLAN_DAYS))
 
     target = User.query.get(target_id)
     if not target:
-        return jsonify({'error': 'Usuário não encontrado'}), 404
+        return jsonify({'error': 'Usuario nao encontrado'}), 404
 
     sub   = get_or_create_subscription(target)
     today = date.today()
@@ -327,4 +391,33 @@ def admin_activate():
     sub.expiry_date = base + timedelta(days=days)
     db.session.commit()
 
+    current_app.logger.info(
+        f'Admin {admin.email} ativou Pro para {target.email} por {days} dias'
+    )
     return jsonify({'ok': True, 'expiry_date': sub.expiry_date.isoformat()})
+
+
+# ── Admin: revogar Pro ────────────────────────────────────────────────────────
+
+@subscription_bp.route('/api/admin/subscription/revoke', methods=['POST'])
+def admin_revoke():
+    uid   = session.get('user_id')
+    admin = User.query.get(uid) if uid else None
+    if not admin or not admin.is_admin:
+        return jsonify({'error': 'Acesso negado'}), 403
+
+    data      = request.get_json() or {}
+    target_id = data.get('user_id')
+
+    target = User.query.get(target_id)
+    if not target:
+        return jsonify({'error': 'Usuario nao encontrado'}), 404
+
+    sub = get_or_create_subscription(target)
+    sub.plan        = 'free'
+    sub.status      = 'free'
+    sub.expiry_date = None
+    db.session.commit()
+
+    current_app.logger.info(f'Admin {admin.email} revogou Pro de {target.email}')
+    return jsonify({'ok': True})
