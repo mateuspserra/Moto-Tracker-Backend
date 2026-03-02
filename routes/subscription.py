@@ -1,12 +1,12 @@
 """
 routes/subscription.py — Gateway Mercado Pago com dois fluxos:
 
-CARTAO  → Preapproval recorrente com free_trial de TRIAL_DAYS dias
+CARTAO  → Preapproval recorrente com free_trial de trial_days() dias
           Cobra automaticamente todo mes apos o trial.
 
 PIX     → Pagamento unico via /v1/payments com metodo pix
           Gera QR Code + copia-e-cola na propria tela.
-          Ativa Pro por PLAN_DAYS dias apos confirmacao do webhook.
+          Ativa Pro por plan_days() dias apos confirmacao do webhook.
 
 Webhook aceita:
   - IPN legado:         GET/POST ?topic=...&id=...
@@ -24,20 +24,25 @@ from models import db, User, Subscription
 
 subscription_bp = Blueprint('subscription', __name__)
 
-MP_ACCESS_TOKEN   = os.environ.get('MP_ACCESS_TOKEN', '')
-MP_PUBLIC_KEY     = os.environ.get('MP_PUBLIC_KEY', '')
-MP_WEBHOOK_SECRET = os.environ.get('MP_WEBHOOK_SECRET', '')
-PLAN_PRICE        = float(os.environ.get('PLAN_PRICE', '12.90'))
-PLAN_DAYS         = int(os.environ.get('PLAN_DAYS', '30'))
-TRIAL_DAYS        = int(os.environ.get('TRIAL_DAYS', '7'))
-APP_URL           = os.environ.get('APP_URL', 'http://localhost:5000').rstrip('/')
-MP_SANDBOX        = os.environ.get('MP_SANDBOX', 'false').lower() == 'true'
-MP_API            = 'https://api.mercadopago.com'
+MP_API = 'https://api.mercadopago.com'
 
+# Leitura dinamica a cada request — garante que mudancas no Railway sao
+# refletidas sem precisar reiniciar o servidor manualmente.
+def cfg(key, default=''):
+    return os.environ.get(key, default)
+
+def mp_access_token():  return cfg('MP_ACCESS_TOKEN')
+def mp_webhook_secret():return cfg('MP_WEBHOOK_SECRET')
+def plan_price():       return float(cfg('PLAN_PRICE', '12.90'))
+def plan_days():        return int(cfg('PLAN_DAYS', '30'))
+def trial_days():       return int(cfg('TRIAL_DAYS', '7'))
+def app_url():          return cfg('APP_URL', 'http://localhost:5000').rstrip('/')
+def is_sandbox():       return cfg('MP_SANDBOX', 'false').lower() == 'true'
 
 def mp_headers():
+    token = mp_access_token()
     return {
-        'Authorization':     f'Bearer {MP_ACCESS_TOKEN}',
+        'Authorization':     f'Bearer {token}',
         'Content-Type':      'application/json',
         'X-Idempotency-Key': os.urandom(16).hex(),
     }
@@ -62,8 +67,8 @@ def assinar():
     user = User.query.get(uid)
     sub  = get_or_create_subscription(user)
     return render_template('assinar.html', user=user, sub=sub,
-                           price=PLAN_PRICE, trial_days=TRIAL_DAYS,
-                           is_sandbox=MP_SANDBOX)
+                           price=plan_price(), trial_days=trial_days(),
+                           is_sandbox=is_sandbox())
 
 
 @subscription_bp.route('/assinar/sucesso')
@@ -74,7 +79,7 @@ def assinar_sucesso():
     user = User.query.get(uid)
     sub  = get_or_create_subscription(user)
     return render_template('assinar_sucesso.html', user=user, sub=sub,
-                           trial_days=TRIAL_DAYS)
+                           trial_days=trial_days())
 
 
 @subscription_bp.route('/assinar/cancelado')
@@ -87,7 +92,7 @@ def assinar_cancelado():
 @subscription_bp.route('/api/subscription/create', methods=['POST'])
 def create_card_subscription():
     """
-    Cria Preapproval com free_trial de TRIAL_DAYS dias.
+    Cria Preapproval com free_trial de trial_days() dias.
     Retorna init_point para redirecionar ao checkout do MP.
     """
     uid = session.get('user_id')
@@ -98,28 +103,28 @@ def create_card_subscription():
     if not user:
         return jsonify({'error': 'Usuario nao encontrado'}), 404
 
-    if not MP_ACCESS_TOKEN:
+    if not mp_access_token():
         return jsonify({'error': 'Pagamentos nao configurados. Contate o suporte.'}), 500
 
     sub = get_or_create_subscription(user)
 
     payload = {
         'reason': 'Moto Tracker Pro — {} dias gratis, depois R$ {:.2f}/mes'.format(
-            TRIAL_DAYS, PLAN_PRICE),
+            trial_days(), plan_price()),
         'external_reference': str(user.id),
         'payer_email': user.email,
         'auto_recurring': {
             'frequency':          1,
             'frequency_type':     'months',
-            'transaction_amount': PLAN_PRICE,
+            'transaction_amount': plan_price(),
             'currency_id':        'BRL',
             'free_trial': {
-                'frequency':      TRIAL_DAYS,
+                'frequency':      trial_days(),
                 'frequency_type': 'days',
             },
         },
-        'back_url':         '{}/assinar/sucesso'.format(APP_URL),
-        'notification_url': '{}/api/subscription/webhook'.format(APP_URL),
+        'back_url':         '{}/assinar/sucesso'.format(app_url()),
+        'notification_url': '{}/api/subscription/webhook'.format(app_url()),
         'status':           'pending',
     }
 
@@ -137,26 +142,35 @@ def create_card_subscription():
         db.session.commit()
 
         checkout_url = (
-            data.get('sandbox_init_point') if MP_SANDBOX else None
+            data.get('sandbox_init_point') if is_sandbox() else None
         ) or data.get('init_point')
 
         current_app.logger.info(
             'Preapproval criado: id={} user={} sandbox={}'.format(
-                data.get('id'), user.id, MP_SANDBOX)
+                data.get('id'), user.id, is_sandbox())
         )
         return jsonify({'init_point': checkout_url, 'preapproval_id': data.get('id')})
 
     except requests.HTTPError as e:
+        status_code = e.response.status_code if e.response else 0
         body = e.response.text if e.response else ''
-        current_app.logger.error('MP Preapproval HTTPError: {} - {}'.format(e, body))
-        if e.response is not None and e.response.status_code == 401:
-            return jsonify({'error': 'Credenciais do Mercado Pago invalidas.'}), 500
-        return jsonify({'error': 'Erro ao criar assinatura. Tente novamente.'}), 500
+        current_app.logger.error('MP Preapproval HTTP {}: {}'.format(status_code, body[:500]))
+        if status_code == 401:
+            return jsonify({'error': 'Token do Mercado Pago invalido. Verifique MP_ACCESS_TOKEN.', 'detalhe': body[:200]}), 500
+        if status_code == 400:
+            import json as _json
+            try:
+                err = _json.loads(body)
+                msg = err.get('message') or err.get('error') or body[:200]
+            except Exception:
+                msg = body[:200]
+            return jsonify({'error': 'Erro MP: ' + msg}), 500
+        return jsonify({'error': 'Erro ao criar assinatura (HTTP {}). Tente novamente.'.format(status_code)}), 500
     except requests.Timeout:
         return jsonify({'error': 'Timeout ao conectar com Mercado Pago.'}), 500
     except requests.RequestException as e:
         current_app.logger.error('MP Preapproval RequestException: {}'.format(e))
-        return jsonify({'error': 'Erro de conexao. Tente novamente.'}), 500
+        return jsonify({'error': 'Erro de conexao: {}'.format(str(e)[:100])}), 500
 
 
 # ── API: Pix — cria pagamento unico ───────────────────────────────────────────
@@ -164,7 +178,7 @@ def create_card_subscription():
 @subscription_bp.route('/api/subscription/pix', methods=['POST'])
 def create_pix_payment():
     """
-    Cria pagamento Pix de R$ PLAN_PRICE via /v1/payments.
+    Cria pagamento Pix de R$ plan_price() via /v1/payments.
     Retorna qr_code (base64 da imagem) e qr_code_base64 para exibir na tela.
     O usuario paga pelo app do banco e o webhook confirma automaticamente.
     """
@@ -176,22 +190,22 @@ def create_pix_payment():
     if not user:
         return jsonify({'error': 'Usuario nao encontrado'}), 404
 
-    if not MP_ACCESS_TOKEN:
+    if not mp_access_token():
         return jsonify({'error': 'Pagamentos nao configurados. Contate o suporte.'}), 500
 
     payload = {
-        'transaction_amount': PLAN_PRICE,
+        'transaction_amount': plan_price(),
         'description':        'Moto Tracker Pro — 1 mes',
         'payment_method_id':  'pix',
         'external_reference': str(user.id),
-        'notification_url':   '{}/api/subscription/webhook'.format(APP_URL),
+        'notification_url':   '{}/api/subscription/webhook'.format(app_url()),
         'payer': {
             'email': user.email,
             # CPF nao e obrigatorio para Pix no MP, mas melhora aprovacao
             # 'identification': {'type': 'CPF', 'number': '...'},
         },
         'metadata': {
-            'plan_days': PLAN_DAYS,
+            'plan_days': plan_days(),
         },
     }
 
@@ -224,20 +238,29 @@ def create_pix_payment():
             'qr_code':      qr_code,
             'qr_base64':    qr_base64,
             'expiration':   expiration,
-            'amount':       PLAN_PRICE,
+            'amount':       plan_price(),
         })
 
     except requests.HTTPError as e:
+        status_code = e.response.status_code if e.response else 0
         body = e.response.text if e.response else ''
-        current_app.logger.error('MP Pix HTTPError: {} - {}'.format(e, body))
-        if e.response is not None and e.response.status_code == 401:
-            return jsonify({'error': 'Credenciais do Mercado Pago invalidas.'}), 500
-        return jsonify({'error': 'Erro ao gerar Pix. Tente novamente.'}), 500
+        current_app.logger.error('MP Pix HTTP {}: {}'.format(status_code, body[:500]))
+        if status_code == 401:
+            return jsonify({'error': 'Token do Mercado Pago invalido. Verifique MP_ACCESS_TOKEN.', 'detalhe': body[:200]}), 500
+        if status_code == 400:
+            import json as _json
+            try:
+                err = _json.loads(body)
+                msg = err.get('message') or err.get('error') or body[:200]
+            except Exception:
+                msg = body[:200]
+            return jsonify({'error': 'Erro MP: ' + msg}), 500
+        return jsonify({'error': 'Erro ao gerar Pix (HTTP {}). Tente novamente.'.format(status_code)}), 500
     except requests.Timeout:
         return jsonify({'error': 'Timeout ao conectar com Mercado Pago.'}), 500
     except requests.RequestException as e:
         current_app.logger.error('MP Pix RequestException: {}'.format(e))
-        return jsonify({'error': 'Erro de conexao. Tente novamente.'}), 500
+        return jsonify({'error': 'Erro de conexao: {}'.format(str(e)[:100])}), 500
 
 
 # ── API: Pix — polling de status ──────────────────────────────────────────────
@@ -252,7 +275,7 @@ def pix_payment_status(payment_id):
     if not uid:
         return jsonify({'error': 'Nao autenticado'}), 401
 
-    if not MP_ACCESS_TOKEN:
+    if not mp_access_token():
         return jsonify({'status': 'unknown'}), 200
 
     try:
@@ -279,7 +302,7 @@ def webhook():
     Responde sempre 200 para nao desativar notificacoes no painel MP.
     """
     # Validacao de assinatura HMAC (opcional)
-    if MP_WEBHOOK_SECRET and request.method == 'POST':
+    if mp_webhook_secret() and request.method == 'POST':
         sig_header = request.headers.get('x-signature', '')
         req_id     = request.headers.get('x-request-id', '')
         if sig_header:
@@ -289,7 +312,7 @@ def webhook():
             data_id  = request.args.get('data.id', '')
             manifest = 'id:{};request-id:{};ts:{};'.format(data_id, req_id, ts)
             expected = hmac.new(
-                MP_WEBHOOK_SECRET.encode(),
+                mp_webhook_secret().encode(),
                 manifest.encode(),
                 hashlib.sha256
             ).hexdigest()
@@ -355,7 +378,7 @@ def _process_preapproval(preapproval_id):
     if mp_status == 'authorized':
         sub.plan        = 'pro'
         sub.status      = 'trial'
-        sub.expiry_date = today + timedelta(days=TRIAL_DAYS)
+        sub.expiry_date = today + timedelta(days=trial_days())
         current_app.logger.info(
             'Trial (cartao) ativado: user={} ate {}'.format(user_id, sub.expiry_date)
         )
@@ -370,7 +393,7 @@ def _process_preapproval(preapproval_id):
 def _process_payment(payment_id):
     """
     Processa pagamento — tanto cobrancas mensais do cartao quanto Pix unico.
-    approved  → ativa/estende Pro por PLAN_DAYS dias
+    approved  → ativa/estende Pro por plan_days() dias
     rejected/cancelled/refunded → marca como expirado
     """
     if not payment_id:
@@ -408,7 +431,7 @@ def _process_payment(payment_id):
         base = sub.expiry_date if (sub.expiry_date and sub.expiry_date > today) else today
         sub.plan              = 'pro'
         sub.status            = 'active'
-        sub.expiry_date       = base + timedelta(days=PLAN_DAYS)
+        sub.expiry_date       = base + timedelta(days=plan_days())
         sub.last_payment_date = today
         sub.mp_payer_email    = payer_email
         current_app.logger.info(
@@ -463,7 +486,7 @@ def cancel_subscription():
     if not sub.mp_subscription_id:
         return jsonify({'error': 'Nenhuma assinatura ativa encontrada.'}), 400
 
-    if not MP_ACCESS_TOKEN:
+    if not mp_access_token():
         return jsonify({'error': 'Pagamentos nao configurados.'}), 500
 
     try:
@@ -487,6 +510,53 @@ def cancel_subscription():
         return jsonify({'error': 'Erro de conexao. Tente novamente.'}), 500
 
 
+
+# ── Debug: diagnostico de configuracao (somente admin) ───────────────────────
+
+@subscription_bp.route('/api/subscription/debug')
+def debug_config():
+    uid   = session.get('user_id')
+    admin = User.query.get(uid) if uid else None
+    if not admin or not admin.is_admin:
+        return jsonify({'error': 'Acesso negado'}), 403
+
+    token = mp_access_token()
+    masked = (token[:10] + '...' + token[-4:]) if len(token) > 14 else ('VAZIO' if not token else '***')
+
+    result = {
+        'MP_ACCESS_TOKEN':   masked,
+        'token_presente':    bool(token),
+        'token_prefixo':     token[:8] if token else 'N/A',
+        'MP_SANDBOX':        is_sandbox(),
+        'APP_URL':           app_url(),
+        'PLAN_PRICE':        plan_price(),
+        'TRIAL_DAYS':        trial_days(),
+        'PLAN_DAYS':         plan_days(),
+    }
+
+    # Testa conexao com o MP
+    if token:
+        try:
+            r = requests.get(
+                'https://api.mercadopago.com/users/me',
+                headers=mp_headers(),
+                timeout=5
+            )
+            result['mp_conexao'] = 'OK (HTTP {})'.format(r.status_code)
+            if r.status_code == 200:
+                me = r.json()
+                result['mp_user_id']   = me.get('id')
+                result['mp_user_site'] = me.get('site_id')
+                result['mp_user_email']= me.get('email')
+            else:
+                result['mp_conexao_erro'] = r.text[:200]
+        except Exception as e:
+            result['mp_conexao'] = 'FALHOU: {}'.format(str(e)[:100])
+    else:
+        result['mp_conexao'] = 'Token ausente — nao testado'
+
+    return jsonify(result)
+
 # ── Admin: ativar Pro manualmente ─────────────────────────────────────────────
 
 @subscription_bp.route('/api/admin/subscription/activate', methods=['POST'])
@@ -498,7 +568,7 @@ def admin_activate():
 
     data      = request.get_json() or {}
     target_id = data.get('user_id')
-    days      = int(data.get('days', PLAN_DAYS))
+    days      = int(data.get('days', plan_days()))
 
     target = User.query.get(target_id)
     if not target:
