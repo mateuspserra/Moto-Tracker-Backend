@@ -1,132 +1,140 @@
-# 99 Moto Tracker — Flask
+# MotoTracker — Backend
 
-App de controle de corridas, gastos de gasolina e manutenção para motoboys.
+API REST em Flask com autenticação JWT para o app MotoTracker Android.
 
 ---
 
-## Rodar local (desenvolvimento)
+## 🚀 Deploy no Railway (passo a passo)
 
+### 1. Criar conta e instalar Railway CLI
+
+Acesse https://railway.app e crie uma conta gratuita.
+
+Instale o CLI:
 ```bash
-# 1. Clone o projeto e entre na pasta
-git clone https://github.com/seu-usuario/moto-tracker.git
-cd moto-tracker
-
-# 2. Crie o ambiente virtual
-python -m venv venv
-source venv/bin/activate        # Linux/macOS
-venv\Scripts\activate           # Windows
-
-# 3. Instale as dependências
-pip install -r requirements.txt
-
-# 4. Crie o arquivo .env
-cp .env.example .env
-# Edite .env e troque APP_PASSWORD e SECRET_KEY
-
-# 5. Rode o servidor
-python app.py
+npm install -g @railway/cli
 ```
 
-Acesse: http://localhost:5000
+### 2. Fazer login no Railway
 
-> Banco de dados: SQLite local (`dev.db`) — criado automaticamente.
+```bash
+railway login
+```
 
----
+### 3. Subir o projeto para o GitHub
 
-## Deploy no Railway (online grátis)
-
-### Passo 1 — Suba o código no GitHub
+O Railway faz deploy direto do GitHub. Crie um repositório e suba os arquivos:
 
 ```bash
 git init
 git add .
 git commit -m "primeiro commit"
-git branch -M main
-git remote add origin https://github.com/seu-usuario/moto-tracker.git
+git remote add origin https://github.com/SEU_USUARIO/mototracker-backend.git
 git push -u origin main
 ```
 
-### Passo 2 — Crie o projeto no Railway
+### 4. Criar o projeto no Railway
 
-1. Acesse [railway.app](https://railway.app) e faça login com GitHub
-2. **New Project → Deploy from GitHub repo**
-3. Selecione o repositório `moto-tracker`
-4. Railway detecta o `Procfile` e faz deploy automático
+1. Acesse https://railway.app/new
+2. Clique em **"Deploy from GitHub repo"**
+3. Selecione o repositório `mototracker-backend`
+4. Railway vai detectar automaticamente que é um app Python/Flask
 
-### Passo 3 — Adicione o banco PostgreSQL
+### 5. Adicionar banco de dados PostgreSQL
 
-1. No projeto Railway, clique em **+ New**
-2. Selecione **Database → Add PostgreSQL**
-3. A variável `DATABASE_URL` é injetada automaticamente ✅
+1. No painel do projeto, clique em **"+ New"**
+2. Selecione **"Database" → "PostgreSQL"**
+3. O Railway vai adicionar a variável `DATABASE_URL` automaticamente ✅
 
-### Passo 4 — Configure as variáveis de ambiente
+### 6. Configurar variáveis de ambiente
 
-No painel Railway: **Settings → Variables → Add Variable**
+Vá em **Settings → Variables** e adicione:
 
-| Variável | Valor |
-|---|---|
-| `APP_PASSWORD` | sua senha de acesso |
-| `SECRET_KEY` | string aleatória longa |
-| `FLASK_ENV` | `production` |
+| Variável        | Valor                              |
+|-----------------|------------------------------------|
+| `SECRET_KEY`    | (gere uma string aleatória longa)  |
+| `JWT_SECRET_KEY`| (gere outra string aleatória longa)|
+| `ADMIN_EMAIL`   | seu@email.com                      |
+| `TRIAL_DAYS`    | 7                                  |
 
-### Passo 5 — Acesse o app
+> Para gerar chaves seguras, rode no terminal:
+> ```bash
+> python3 -c "import secrets; print(secrets.token_hex(32))"
+> ```
 
-Railway gera uma URL pública automaticamente:
-`https://moto-tracker-production.up.railway.app`
+### 7. Pegar a URL do backend
 
-A cada `git push`, o deploy é feito automaticamente.
+Após o deploy concluir, vá em **Settings → Networking → Generate Domain**.
+
+Você receberá uma URL no formato:
+```
+https://mototracker-backend-production.up.railway.app
+```
+
+### 8. Configurar a URL no app Android
+
+No arquivo `frontend/src/api/client.js`, troque:
+```js
+const BASE_URL = 'https://SEU-NOVO-APP.railway.app';
+```
+por:
+```js
+const BASE_URL = 'https://mototracker-backend-production.up.railway.app';
+```
 
 ---
 
-## Usar como app desktop (opcional)
+## 🧪 Testar localmente
 
 ```bash
-pip install pywebview
-python run_desktop.py
+# Instalar dependências
+pip install -r requirements.txt
+
+# Criar arquivo .env (copie o .env.example e preencha)
+cp .env.example .env
+
+# Rodar servidor
+python app.py
 ```
 
-Abre o app em uma janela nativa no computador.
-O servidor Flask roda em background.
+A API estará disponível em `http://localhost:5000`.
 
----
+### Testar endpoints:
 
-## Estrutura do projeto
+```bash
+# Health check
+curl http://localhost:5000/health
 
-```
-moto_tracker/
-├── app.py              ← servidor Flask + autenticação
-├── models.py           ← modelos do banco (Entry, Part, Troca, Gasto)
-├── routes/
-│   ├── entries.py      ← API de registros de corridas
-│   ├── parts.py        ← API de peças (manutenção)
-│   └── gastos.py       ← API de abastecimentos
-├── templates/
-│   ├── index.html      ← app completo (HTML)
-│   └── login.html      ← tela de login
-├── static/
-│   ├── style.css       ← todo o CSS
-│   └── app.js          ← toda a lógica (fetch substitui localStorage)
-├── requirements.txt
-├── Procfile            ← Railway/Heroku: como rodar
-├── .env.example        ← modelo de variáveis de ambiente
-├── .gitignore
-└── run_desktop.py      ← abre como app desktop (pywebview)
+# Registrar usuário
+curl -X POST http://localhost:5000/api/auth/register \
+  -H "Content-Type: application/json" \
+  -d '{"name":"João","email":"joao@email.com","password":"123456"}'
+
+# Login
+curl -X POST http://localhost:5000/api/auth/login \
+  -H "Content-Type: application/json" \
+  -d '{"email":"joao@email.com","password":"123456"}'
 ```
 
 ---
 
-## API resumida
+## 📋 Rotas disponíveis
 
-| Método | Rota | Descrição |
-|---|---|---|
-| GET | `/api/entries` | Lista registros |
-| POST | `/api/entries` | Novo registro |
-| DELETE | `/api/entries/<id>` | Remove registro |
-| GET | `/api/parts` | Lista peças |
-| POST | `/api/parts` | Nova peça |
-| PUT | `/api/parts/<id>` | Edita peça |
-| DELETE | `/api/parts/<id>` | Remove peça |
-| POST | `/api/parts/<id>/troca` | Registra troca |
-| GET | `/api/gastos` | Lista abastecimentos |
-| POST | `/api/gastos` | Novo abastecimento |
-| DELETE | `/api/gastos/<id>` | Remove abastecimento |
+| Método | Rota                         | Descrição                  |
+|--------|------------------------------|----------------------------|
+| GET    | `/health`                    | Health check               |
+| POST   | `/api/auth/register`         | Cadastro                   |
+| POST   | `/api/auth/login`            | Login (retorna JWT)        |
+| GET    | `/api/me`                    | Dados do usuário logado    |
+| GET    | `/api/summary`               | Resumo do mês              |
+| GET    | `/api/entries`               | Listar registros de ganhos |
+| POST   | `/api/entries`               | Criar registro             |
+| DELETE | `/api/entries/:id`           | Deletar registro           |
+| GET    | `/api/gastos`                | Listar gastos              |
+| POST   | `/api/gastos`                | Criar gasto                |
+| DELETE | `/api/gastos/:id`            | Deletar gasto              |
+| GET    | `/api/parts`                 | Listar peças/manutenção    |
+| POST   | `/api/parts`                 | Adicionar peça             |
+| PUT    | `/api/parts/:id`             | Atualizar peça             |
+| DELETE | `/api/parts/:id`             | Remover peça               |
+| POST   | `/api/parts/:id/troca`       | Registrar troca de peça    |

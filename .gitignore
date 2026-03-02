@@ -1,24 +1,9 @@
-# Python
 __pycache__/
-*.py[cod]
+*.pyc
 *.pyo
-.Python
-env/
-venv/
-.venv/
-
-# Banco local de desenvolvimento
+.env
 *.db
 *.sqlite3
-
-# Variáveis de ambiente (NUNCA suba para o GitHub)
-.env
-
-# IDEs
-.vscode/
-.idea/
-*.swp
-
-# Sistema operacional
-.DS_Store
-Thumbs.db
+.venv/
+venv/
+instance/
