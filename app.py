@@ -114,8 +114,65 @@ def register():
     user = User(email=email, name=name, is_admin=is_admin)
     user.set_password(password)
     db.session.add(user)
+    db.session.flush()  # pega o user.id sem commit
+    # Trial PRO de 7 dias automaticamente
+    from models import Subscription
+    from datetime import datetime, timezone, timedelta
+    trial_expires = datetime.now(timezone.utc) + timedelta(days=TRIAL_DAYS)
+    sub = Subscription(
+        user_id    = user.id,
+        plan       = 'pro',
+        status     = 'trial',
+        expires_at = trial_expires,
+        expiry_date= trial_expires,
+    )
+    db.session.add(sub)
     db.session.commit()
     return jsonify(user_response(user)), 201
+
+
+@app.route('/api/auth/forgot-password', methods=['POST'])
+def forgot_password():
+    data  = request.get_json() or {}
+    email = data.get('email', '').strip().lower()
+    if not email:
+        return jsonify({'error': 'Informe o email'}), 400
+    user = User.query.filter_by(email=email).first()
+    # Não revelamos se o email existe ou não (segurança)
+    if user:
+        import secrets, hashlib
+        token   = secrets.token_urlsafe(32)
+        expires = datetime.now(timezone.utc) + timedelta(hours=2)
+        # Salva token hasheado no banco
+        user.reset_token         = hashlib.sha256(token.encode()).hexdigest()
+        user.reset_token_expires = expires
+        db.session.commit()
+        # TODO: enviar email com link contendo o token
+        # Ex: https://seuapp.com/reset-password?token={token}
+        app.logger.info(f"[RESET] token para {email}: {token}")
+    return jsonify({'ok': True, 'message': 'Se o email existir, você receberá o link em breve.'})
+
+
+@app.route('/api/auth/reset-password', methods=['POST'])
+def reset_password():
+    import hashlib
+    data     = request.get_json() or {}
+    token    = data.get('token', '')
+    password = data.get('password', '')
+    if not token or len(password) < 6:
+        return jsonify({'error': 'Token e nova senha são obrigatórios'}), 400
+    token_hash = hashlib.sha256(token.encode()).hexdigest()
+    user = User.query.filter_by(reset_token=token_hash).first()
+    if not user or not user.reset_token_expires:
+        return jsonify({'error': 'Token inválido ou expirado'}), 400
+    from datetime import datetime, timezone
+    if datetime.now(timezone.utc) > user.reset_token_expires.replace(tzinfo=timezone.utc):
+        return jsonify({'error': 'Token expirado'}), 400
+    user.set_password(password)
+    user.reset_token         = None
+    user.reset_token_expires = None
+    db.session.commit()
+    return jsonify({'ok': True, 'message': 'Senha redefinida com sucesso!'})
 
 # ── /api/me ────────────────────────────────────────────────────────────────────
 @app.route('/api/me')
@@ -232,6 +289,8 @@ with app.app_context():
                 "ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS mp_payer_email VARCHAR(120)",
                 "ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS last_payment_date DATE",
                 "CREATE TABLE IF NOT EXISTS goals (id SERIAL PRIMARY KEY, user_id INTEGER UNIQUE REFERENCES users(id) ON DELETE CASCADE, meta_dia FLOAT DEFAULT 0.0, meta_semana FLOAT DEFAULT 0.0, created_at TIMESTAMP DEFAULT NOW())",
+                "ALTER TABLE users ADD COLUMN IF NOT EXISTS reset_token VARCHAR(128)",
+                "ALTER TABLE users ADD COLUMN IF NOT EXISTS reset_token_expires TIMESTAMP",
             ]
             for sql in migrations:
                 try:
