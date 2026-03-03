@@ -1,12 +1,14 @@
 """
 routes/subscription.py — Gateway Mercado Pago com dois fluxos:
 
-CARTAO  → Preapproval recorrente mensal sem trial (trial é concedido no cadastro)
-          Cobra automaticamente todo mes apos o trial.
+CARTAO  → Preapproval recorrente mensal.
+          Trial já foi concedido no cadastro (DeviceTrial). Ao autorizar o
+          cartão, ativa diretamente como 'active' pelo plan_days() restantes,
+          sem sobrescrever trial existente.
 
-PIX     → Pagamento unico via /v1/payments com metodo pix
-          Gera QR Code + copia-e-cola na propria tela.
-          Ativa Pro por plan_days() dias apos confirmacao do webhook.
+PIX     → Pagamento único via /v1/payments com método pix.
+          Gera QR Code + copia-e-cola na própria tela.
+          Ativa Pro por plan_days() dias após confirmação do webhook.
 
 Webhook aceita:
   - IPN legado:         GET/POST ?topic=...&id=...
@@ -17,34 +19,60 @@ import os
 import hmac
 import hashlib
 import requests
+import jwt as pyjwt
 from datetime import date, timedelta, datetime, timezone
-from flask import Blueprint, jsonify, request, current_app, g
+from flask import Blueprint, jsonify, request, current_app
 from models import db, User, Subscription
 
 subscription_bp = Blueprint('subscription', __name__)
 
 MP_API = 'https://api.mercadopago.com'
 
-# Leitura dinamica a cada request — garante que mudancas no Railway sao
-# refletidas sem precisar reiniciar o servidor manualmente.
+
+# ── Helpers de configuração ────────────────────────────────────────────────────
+
 def cfg(key, default=''):
     return os.environ.get(key, default)
 
-def mp_access_token():  return cfg('MP_ACCESS_TOKEN')
-def mp_webhook_secret():return cfg('MP_WEBHOOK_SECRET')
-def plan_price():       return float(cfg('PLAN_PRICE', '12.90'))
-def plan_days():        return int(cfg('PLAN_DAYS', '30'))
-def trial_days():       return int(cfg('TRIAL_DAYS', '7'))
-def app_url():          return cfg('APP_URL', 'http://localhost:5000').rstrip('/')
-def is_sandbox():       return cfg('MP_SANDBOX', 'false').lower() == 'true'
+def mp_access_token():   return cfg('MP_ACCESS_TOKEN')
+def mp_webhook_secret(): return cfg('MP_WEBHOOK_SECRET')
+def plan_price():        return float(cfg('PLAN_PRICE', '12.90'))
+def plan_days():         return int(cfg('PLAN_DAYS', '30'))
+def app_url():           return cfg('APP_URL', 'http://localhost:5000').rstrip('/')
+def is_sandbox():        return cfg('MP_SANDBOX', 'false').lower() == 'true'
 
 def mp_headers():
-    token = mp_access_token()
     return {
-        'Authorization':     f'Bearer {token}',
+        'Authorization':     f'Bearer {mp_access_token()}',
         'Content-Type':      'application/json',
         'X-Idempotency-Key': os.urandom(16).hex(),
     }
+
+
+# ── JWT helper centralizado ────────────────────────────────────────────────────
+
+def _get_user_from_request():
+    """
+    Extrai e valida o JWT do header Authorization.
+    Retorna (User, None) em sucesso ou (None, response_tuple) em falha.
+    Único ponto de decode JWT neste blueprint — elimina repetição e garante
+    que mudanças na chave ou algoritmo só precisam ser feitas aqui.
+    """
+    auth = request.headers.get('Authorization', '')
+    if not auth.startswith('Bearer '):
+        return None, (jsonify({'error': 'Nao autenticado'}), 401)
+    try:
+        secret  = os.environ.get('JWT_SECRET_KEY', 'dev-only-jwt-not-for-production')
+        payload = pyjwt.decode(auth.split(' ', 1)[1], secret, algorithms=['HS256'])
+        uid     = payload['user_id']
+    except pyjwt.ExpiredSignatureError:
+        return None, (jsonify({'error': 'Token expirado'}), 401)
+    except Exception:
+        return None, (jsonify({'error': 'Token invalido'}), 401)
+    user = User.query.get(uid)
+    if not user:
+        return None, (jsonify({'error': 'Usuario nao encontrado'}), 404)
+    return user, None
 
 
 def get_or_create_subscription(user):
@@ -56,31 +84,18 @@ def get_or_create_subscription(user):
     return sub
 
 
-
-# ── API: Cartao — cria Preapproval recorrente ──────────────────────────────────
+# ── API: Cartão — cria Preapproval recorrente ─────────────────────────────────
 
 @subscription_bp.route('/api/subscription/create', methods=['POST'])
 def create_card_subscription():
     """
-    Cria Preapproval recorrente mensal. Trial já foi concedido no cadastro do usuário.
+    Cria Preapproval recorrente mensal.
+    O trial já foi concedido no cadastro — não duplica aqui.
     Retorna init_point para redirecionar ao checkout do MP.
     """
-    jwt_required = current_app.jwt_required
-    # inline JWT check
-    auth = request.headers.get('Authorization', '')
-    if not auth.startswith('Bearer '):
-        return jsonify({'error': 'Nao autenticado'}), 401
-    import jwt as pyjwt
-    try:
-        secret = os.environ.get('JWT_SECRET_KEY', 'jwt-troque-em-producao')
-        payload = pyjwt.decode(auth.split(' ', 1)[1], secret, algorithms=['HS256'])
-        uid = payload['user_id']
-    except Exception:
-        return jsonify({'error': 'Token invalido'}), 401
-
-    user = User.query.get(uid)
-    if not user:
-        return jsonify({'error': 'Usuario nao encontrado'}), 404
+    user, err = _get_user_from_request()
+    if err:
+        return err
 
     if not mp_access_token():
         return jsonify({'error': 'Pagamentos nao configurados. Contate o suporte.'}), 500
@@ -88,9 +103,9 @@ def create_card_subscription():
     sub = get_or_create_subscription(user)
 
     payload = {
-        'reason': 'Moto Tracker Pro — R$ {:.2f}/mes'.format(plan_price()),
+        'reason':             'Moto Tracker Pro — R$ {:.2f}/mes'.format(plan_price()),
         'external_reference': str(user.id),
-        'payer_email': user.email,
+        'payer_email':        user.email,
         'auto_recurring': {
             'frequency':          1,
             'frequency_type':     'months',
@@ -127,15 +142,15 @@ def create_card_subscription():
 
     except requests.HTTPError as e:
         status_code = e.response.status_code if e.response else 0
-        body = e.response.text if e.response else ''
+        body        = e.response.text if e.response else ''
         current_app.logger.error('MP Preapproval HTTP {}: {}'.format(status_code, body[:500]))
         if status_code == 401:
             return jsonify({'error': 'Token do Mercado Pago invalido. Verifique MP_ACCESS_TOKEN.', 'detalhe': body[:200]}), 500
         if status_code == 400:
             import json as _json
             try:
-                err = _json.loads(body)
-                msg = err.get('message') or err.get('error') or body[:200]
+                err_body = _json.loads(body)
+                msg = err_body.get('message') or err_body.get('error') or body[:200]
             except Exception:
                 msg = body[:200]
             return jsonify({'error': 'Erro MP: ' + msg}), 500
@@ -144,37 +159,24 @@ def create_card_subscription():
         return jsonify({'error': 'Timeout ao conectar com Mercado Pago.'}), 500
     except requests.exceptions.ConnectionError as e:
         current_app.logger.error('MP Preapproval ConnectionError: {}'.format(e))
-        return jsonify({'error': 'Sem conexao com Mercado Pago. Verifique se o Railway permite saida de rede (egress). Detalhe: {}'.format(str(e)[:150])}), 500
+        return jsonify({'error': 'Sem conexao com Mercado Pago. Verifique egress do Railway. Detalhe: {}'.format(str(e)[:150])}), 500
     except requests.RequestException as e:
         current_app.logger.error('MP Preapproval RequestException: {}'.format(e))
         return jsonify({'error': 'Erro de conexao: {}'.format(str(e)[:150])}), 500
 
 
-# ── API: Pix — cria pagamento unico ───────────────────────────────────────────
+# ── API: Pix — cria pagamento único ───────────────────────────────────────────
 
 @subscription_bp.route('/api/subscription/pix', methods=['POST'])
 def create_pix_payment():
     """
     Cria pagamento Pix de R$ plan_price() via /v1/payments.
-    Retorna qr_code (base64 da imagem) e qr_code_base64 para exibir na tela.
-    O usuario paga pelo app do banco e o webhook confirma automaticamente.
+    Retorna qr_code (string copia-e-cola) e qr_base64 (imagem PNG).
+    O webhook confirma automaticamente após o pagamento.
     """
-    jwt_required = current_app.jwt_required
-    # inline JWT check
-    auth = request.headers.get('Authorization', '')
-    if not auth.startswith('Bearer '):
-        return jsonify({'error': 'Nao autenticado'}), 401
-    import jwt as pyjwt
-    try:
-        secret = os.environ.get('JWT_SECRET_KEY', 'jwt-troque-em-producao')
-        payload = pyjwt.decode(auth.split(' ', 1)[1], secret, algorithms=['HS256'])
-        uid = payload['user_id']
-    except Exception:
-        return jsonify({'error': 'Token invalido'}), 401
-
-    user = User.query.get(uid)
-    if not user:
-        return jsonify({'error': 'Usuario nao encontrado'}), 404
+    user, err = _get_user_from_request()
+    if err:
+        return err
 
     if not mp_access_token():
         return jsonify({'error': 'Pagamentos nao configurados. Contate o suporte.'}), 500
@@ -187,8 +189,6 @@ def create_pix_payment():
         'notification_url':   '{}/api/subscription/webhook'.format(app_url()),
         'payer': {
             'email': user.email,
-            # CPF nao e obrigatorio para Pix no MP, mas melhora aprovacao
-            # 'identification': {'type': 'CPF', 'number': '...'},
         },
         'metadata': {
             'plan_days': plan_days(),
@@ -205,39 +205,36 @@ def create_pix_payment():
         r.raise_for_status()
         data = r.json()
 
-        payment_id  = data.get('id')
-        pix_data    = data.get('point_of_interaction', {}).get('transaction_data', {})
-        qr_code     = pix_data.get('qr_code', '')           # string copia-e-cola
-        qr_base64   = pix_data.get('qr_code_base64', '')    # imagem PNG em base64
-        expiration  = data.get('date_of_expiration', '')
+        payment_id = data.get('id')
+        pix_data   = data.get('point_of_interaction', {}).get('transaction_data', {})
+        qr_code    = pix_data.get('qr_code', '')
+        qr_base64  = pix_data.get('qr_code_base64', '')
+        expiration = data.get('date_of_expiration', '')
 
-        # Salva o payment_id para rastrear via webhook
         sub = get_or_create_subscription(user)
         sub.mp_subscription_id = str(payment_id)
         db.session.commit()
 
-        current_app.logger.info(
-            'Pix criado: payment_id={} user={}'.format(payment_id, user.id)
-        )
+        current_app.logger.info('Pix criado: payment_id={} user={}'.format(payment_id, user.id))
         return jsonify({
-            'payment_id':   payment_id,
-            'qr_code':      qr_code,
-            'qr_base64':    qr_base64,
-            'expiration':   expiration,
-            'amount':       plan_price(),
+            'payment_id': payment_id,
+            'qr_code':    qr_code,
+            'qr_base64':  qr_base64,
+            'expiration': expiration,
+            'amount':     plan_price(),
         })
 
     except requests.HTTPError as e:
         status_code = e.response.status_code if e.response else 0
-        body = e.response.text if e.response else ''
+        body        = e.response.text if e.response else ''
         current_app.logger.error('MP Pix HTTP {}: {}'.format(status_code, body[:500]))
         if status_code == 401:
             return jsonify({'error': 'Token do Mercado Pago invalido. Verifique MP_ACCESS_TOKEN.', 'detalhe': body[:200]}), 500
         if status_code == 400:
             import json as _json
             try:
-                err = _json.loads(body)
-                msg = err.get('message') or err.get('error') or body[:200]
+                err_body = _json.loads(body)
+                msg = err_body.get('message') or err_body.get('error') or body[:200]
             except Exception:
                 msg = body[:200]
             return jsonify({'error': 'Erro MP: ' + msg}), 500
@@ -246,7 +243,7 @@ def create_pix_payment():
         return jsonify({'error': 'Timeout ao conectar com Mercado Pago.'}), 500
     except requests.exceptions.ConnectionError as e:
         current_app.logger.error('MP Pix ConnectionError: {}'.format(e))
-        return jsonify({'error': 'Sem conexao com Mercado Pago. Verifique se o Railway permite saida de rede (egress). Detalhe: {}'.format(str(e)[:150])}), 500
+        return jsonify({'error': 'Sem conexao com Mercado Pago. Verifique egress do Railway. Detalhe: {}'.format(str(e)[:150])}), 500
     except requests.RequestException as e:
         current_app.logger.error('MP Pix RequestException: {}'.format(e))
         return jsonify({'error': 'Erro de conexao: {}'.format(str(e)[:150])}), 500
@@ -256,20 +253,10 @@ def create_pix_payment():
 
 @subscription_bp.route('/api/subscription/pix/status/<int:payment_id>')
 def pix_payment_status(payment_id):
-    """
-    Consultado pelo frontend a cada 5s para detectar confirmacao do Pix.
-    Retorna o status atual do pagamento no MP.
-    """
-    auth = request.headers.get('Authorization', '')
-    if not auth.startswith('Bearer '):
-        return jsonify({'error': 'Nao autenticado'}), 401
-    import jwt as pyjwt
-    try:
-        secret = os.environ.get('JWT_SECRET_KEY', 'jwt-troque-em-producao')
-        payload = pyjwt.decode(auth.split(' ', 1)[1], secret, algorithms=['HS256'])
-        uid = payload['user_id']
-    except Exception:
-        return jsonify({'error': 'Token invalido'}), 401
+    """Consultado pelo frontend a cada 5s para detectar confirmação do Pix."""
+    _, err = _get_user_from_request()
+    if err:
+        return err
 
     if not mp_access_token():
         return jsonify({'status': 'unknown'}), 200
@@ -295,9 +282,9 @@ def pix_payment_status(payment_id):
 def webhook():
     """
     Aceita IPN legado (query string) e Notifications v2 (JSON body).
-    Responde sempre 200 para nao desativar notificacoes no painel MP.
+    Responde sempre 200 para não desativar notificações no painel MP.
     """
-    # Validacao de assinatura HMAC (opcional)
+    # Validação de assinatura HMAC — só se MP_WEBHOOK_SECRET estiver configurado
     if mp_webhook_secret() and request.method == 'POST':
         sig_header = request.headers.get('x-signature', '')
         req_id     = request.headers.get('x-request-id', '')
@@ -331,7 +318,6 @@ def webhook():
         _process_preapproval(obj_id)
     elif topic == 'payment':
         _process_payment(obj_id)
-    # outros topics ignorados silenciosamente
 
     return jsonify({'ok': True}), 200
 
@@ -339,7 +325,13 @@ def webhook():
 # ── Handlers internos ──────────────────────────────────────────────────────────
 
 def _process_preapproval(preapproval_id):
-    """Processa mudanca de status de assinatura por cartao."""
+    """
+    Processa mudança de status de assinatura por cartão.
+
+    FIX: Ao receber 'authorized', NÃO sobrescreve um trial ativo nem cria
+    um segundo trial. Apenas ativa 'active' por plan_days() dias a partir
+    de hoje (ou estende a partir de expiry_date se já ativo).
+    """
     if not preapproval_id:
         return
     try:
@@ -372,12 +364,26 @@ def _process_preapproval(preapproval_id):
     today = date.today()
 
     if mp_status == 'authorized':
-        sub.plan        = 'pro'
-        sub.status      = 'trial'
-        sub.expiry_date = today + timedelta(days=trial_days())
-        current_app.logger.info(
-            'Trial (cartao) ativado: user={} ate {}'.format(user_id, sub.expiry_date)
+        # Nunca concede trial via webhook de cartão — trial já foi dado no cadastro.
+        # Se o usuário ainda está em trial ativo, preserva a data atual.
+        # Caso contrário, ativa por plan_days() a partir de hoje.
+        already_active = (
+            sub.status in ('trial', 'active')
+            and sub.expiry_date
+            and sub.expiry_date > today
         )
+        if not already_active:
+            sub.plan        = 'pro'
+            sub.status      = 'active'
+            sub.expiry_date = today + timedelta(days=plan_days())
+            current_app.logger.info(
+                'Cartao autorizado — Pro ativado: user={} ate {}'.format(user_id, sub.expiry_date)
+            )
+        else:
+            current_app.logger.info(
+                'Cartao autorizado — usuario {} ja tem plano ativo ate {}, nao sobrescrito'.format(
+                    user_id, sub.expiry_date)
+            )
     elif mp_status == 'paused':
         sub.status = 'paused'
     elif mp_status == 'cancelled':
@@ -388,9 +394,9 @@ def _process_preapproval(preapproval_id):
 
 def _process_payment(payment_id):
     """
-    Processa pagamento — tanto cobrancas mensais do cartao quanto Pix unico.
+    Processa pagamento — cobranças mensais do cartão e Pix único.
     approved  → ativa/estende Pro por plan_days() dias
-    rejected/cancelled/refunded → marca como expirado
+    rejected/cancelled/refunded → marca como expirado (se não estava ativo)
     """
     if not payment_id:
         return
@@ -405,11 +411,11 @@ def _process_payment(payment_id):
         current_app.logger.error('Erro ao consultar pagamento {}: {}'.format(payment_id, e))
         return
 
-    mp_status        = payment.get('status')
-    mp_method        = payment.get('payment_method_id', '')
-    user_id_str      = payment.get('external_reference', '')
-    payer_email      = payment.get('payer', {}).get('email', '')
-    amount           = payment.get('transaction_amount', 0)
+    mp_status   = payment.get('status')
+    mp_method   = payment.get('payment_method_id', '')
+    user_id_str = payment.get('external_reference', '')
+    payer_email = payment.get('payer', {}).get('email', '')
+    amount      = payment.get('transaction_amount', 0)
 
     try:
         user_id = int(user_id_str)
@@ -435,7 +441,6 @@ def _process_payment(payment_id):
                 mp_method, user_id, amount, sub.expiry_date)
         )
     elif mp_status in ('rejected', 'cancelled', 'refunded', 'charged_back'):
-        # So marca como expirado se nao for pagamento Pix que o usuario nao concluiu
         if sub.status not in ('trial', 'active'):
             sub.status = 'expired'
         current_app.logger.info(
@@ -452,46 +457,23 @@ def _process_payment(payment_id):
 
 # ── API: status da assinatura ──────────────────────────────────────────────────
 
-@subscription_bp.route("/api/subscription/status")
+@subscription_bp.route('/api/subscription/status')
 def subscription_status():
-    auth = request.headers.get("Authorization", "")
-    if not auth.startswith("Bearer "):
-        return jsonify({"error": "Nao autenticado"}), 401
-    import jwt as pyjwt
-    try:
-        secret = os.environ.get("JWT_SECRET_KEY", "jwt-troque-em-producao")
-        payload = pyjwt.decode(auth.split(" ", 1)[1], secret, algorithms=["HS256"])
-        uid = payload["user_id"]
-    except Exception:
-        return jsonify({"error": "Token invalido"}), 401
-    user = User.query.get(uid)
-    if not user:
-        return jsonify({"error": "Nao encontrado"}), 404
+    user, err = _get_user_from_request()
+    if err:
+        return err
     sub = get_or_create_subscription(user)
     return jsonify(sub.to_dict())
 
 
-# ── API: cancelar assinatura por cartao ───────────────────────────────────────
+# ── API: cancelar assinatura por cartão ──────────────────────────────────────
 
 @subscription_bp.route('/api/subscription/cancel', methods=['POST'])
 def cancel_subscription():
-    """Cancela o Preapproval no MP. Acesso continua ate fim do periodo pago."""
-    jwt_required = current_app.jwt_required
-    # inline JWT check
-    auth = request.headers.get('Authorization', '')
-    if not auth.startswith('Bearer '):
-        return jsonify({'error': 'Nao autenticado'}), 401
-    import jwt as pyjwt
-    try:
-        secret = os.environ.get('JWT_SECRET_KEY', 'jwt-troque-em-producao')
-        payload = pyjwt.decode(auth.split(' ', 1)[1], secret, algorithms=['HS256'])
-        uid = payload['user_id']
-    except Exception:
-        return jsonify({'error': 'Token invalido'}), 401
-
-    user = User.query.get(uid)
-    if not user:
-        return jsonify({'error': 'Usuario nao encontrado'}), 404
+    """Cancela o Preapproval no MP. Acesso continua até fim do período pago."""
+    user, err = _get_user_from_request()
+    if err:
+        return err
 
     sub = get_or_create_subscription(user)
 
@@ -522,40 +504,29 @@ def cancel_subscription():
         return jsonify({'error': 'Erro de conexao. Tente novamente.'}), 500
 
 
-
-# ── Debug: diagnostico de configuracao (somente admin) ───────────────────────
+# ── Debug: diagnóstico de configuração (somente admin) ───────────────────────
 
 @subscription_bp.route('/api/subscription/debug')
 def debug_config():
-    auth  = request.headers.get('Authorization', '')
-    uid   = None
-    if auth.startswith('Bearer '):
-        import jwt as pyjwt
-        try:
-            secret = os.environ.get('JWT_SECRET_KEY', 'jwt-troque-em-producao')
-            payload = pyjwt.decode(auth.split(' ', 1)[1], secret, algorithms=['HS256'])
-            uid = payload['user_id']
-        except Exception:
-            pass
-    admin = User.query.get(uid) if uid else None
-    if not admin or not admin.is_admin:
+    user, err = _get_user_from_request()
+    if err:
+        return err
+    if not user.is_admin:
         return jsonify({'error': 'Acesso negado'}), 403
 
-    token = mp_access_token()
+    token  = mp_access_token()
     masked = (token[:10] + '...' + token[-4:]) if len(token) > 14 else ('VAZIO' if not token else '***')
 
     result = {
-        'MP_ACCESS_TOKEN':   masked,
-        'token_presente':    bool(token),
-        'token_prefixo':     token[:8] if token else 'N/A',
-        'MP_SANDBOX':        is_sandbox(),
-        'APP_URL':           app_url(),
-        'PLAN_PRICE':        plan_price(),
-        'TRIAL_DAYS':        trial_days(),
-        'PLAN_DAYS':         plan_days(),
+        'MP_ACCESS_TOKEN': masked,
+        'token_presente':  bool(token),
+        'token_prefixo':   token[:8] if token else 'N/A',
+        'MP_SANDBOX':      is_sandbox(),
+        'APP_URL':         app_url(),
+        'PLAN_PRICE':      plan_price(),
+        'PLAN_DAYS':       plan_days(),
     }
 
-    # Testa rede geral primeiro (httpbin nao requer auth)
     try:
         r0 = requests.get('https://httpbin.org/get', timeout=5)
         result['rede_externa'] = 'OK (HTTP {})'.format(r0.status_code)
@@ -564,7 +535,6 @@ def debug_config():
     except Exception as e:
         result['rede_externa'] = 'FALHOU: {}'.format(str(e)[:100])
 
-    # Testa conexao com o MP
     if token:
         try:
             r = requests.get(
@@ -575,9 +545,9 @@ def debug_config():
             result['mp_conexao'] = 'OK (HTTP {})'.format(r.status_code)
             if r.status_code == 200:
                 me = r.json()
-                result['mp_user_id']   = me.get('id')
-                result['mp_user_site'] = me.get('site_id')
-                result['mp_user_email']= me.get('email')
+                result['mp_user_id']    = me.get('id')
+                result['mp_user_site']  = me.get('site_id')
+                result['mp_user_email'] = me.get('email')
             else:
                 result['mp_conexao_erro'] = r.text[:200]
         except requests.exceptions.ConnectionError as e:
@@ -589,22 +559,15 @@ def debug_config():
 
     return jsonify(result)
 
+
 # ── Admin: ativar Pro manualmente ─────────────────────────────────────────────
 
 @subscription_bp.route('/api/admin/subscription/activate', methods=['POST'])
 def admin_activate():
-    auth  = request.headers.get('Authorization', '')
-    uid   = None
-    if auth.startswith('Bearer '):
-        import jwt as pyjwt
-        try:
-            secret = os.environ.get('JWT_SECRET_KEY', 'jwt-troque-em-producao')
-            payload = pyjwt.decode(auth.split(' ', 1)[1], secret, algorithms=['HS256'])
-            uid = payload['user_id']
-        except Exception:
-            pass
-    admin = User.query.get(uid) if uid else None
-    if not admin or not admin.is_admin:
+    user, err = _get_user_from_request()
+    if err:
+        return err
+    if not user.is_admin:
         return jsonify({'error': 'Acesso negado'}), 403
 
     data      = request.get_json() or {}
@@ -624,25 +587,17 @@ def admin_activate():
     db.session.commit()
 
     current_app.logger.info(
-        'Admin {} ativou Pro para {} por {} dias'.format(admin.email, target.email, days)
+        'Admin {} ativou Pro para {} por {} dias'.format(user.email, target.email, days)
     )
     return jsonify({'ok': True, 'expiry_date': sub.expiry_date.isoformat()})
 
 
 @subscription_bp.route('/api/admin/subscription/revoke', methods=['POST'])
 def admin_revoke():
-    auth  = request.headers.get('Authorization', '')
-    uid   = None
-    if auth.startswith('Bearer '):
-        import jwt as pyjwt
-        try:
-            secret = os.environ.get('JWT_SECRET_KEY', 'jwt-troque-em-producao')
-            payload = pyjwt.decode(auth.split(' ', 1)[1], secret, algorithms=['HS256'])
-            uid = payload['user_id']
-        except Exception:
-            pass
-    admin = User.query.get(uid) if uid else None
-    if not admin or not admin.is_admin:
+    user, err = _get_user_from_request()
+    if err:
+        return err
+    if not user.is_admin:
         return jsonify({'error': 'Acesso negado'}), 403
 
     data      = request.get_json() or {}
@@ -658,7 +613,5 @@ def admin_revoke():
     sub.expiry_date = None
     db.session.commit()
 
-    current_app.logger.info(
-        'Admin {} revogou Pro de {}'.format(admin.email, target.email)
-    )
+    current_app.logger.info('Admin {} revogou Pro de {}'.format(user.email, target.email))
     return jsonify({'ok': True})
