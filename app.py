@@ -134,6 +134,9 @@ def user_response(user):
         else:
             sub = Subscription(user_id=user.id, plan='free', status='free')
         db.session.add(sub)
+    # Vincula o número verificado à conta
+    phone_number = PhoneNumber(phone=phone_normalized, user_id=user.id)
+    db.session.add(phone_number)
         db.session.commit()
     elif user.is_admin and sub.status != 'lifetime':
         # Migra admin existente para lifetime
@@ -185,8 +188,25 @@ def register():
     password  = data.get('password', '')
     device_id = data.get('device_id', '').strip()
 
+    phone_token = data.get('phone_token', '').strip()
+
     if not email or not password or len(password) < 6:
         return jsonify({'error': 'Preencha todos os campos (senha mínimo 6 caracteres)'}), 400
+
+    # WhatsApp phone_token obrigatório
+    if not phone_token:
+        return jsonify({'error': 'Verificação de WhatsApp obrigatória. Verifique seu número antes de continuar.'}), 400
+
+    from models import PhoneVerification, PhoneNumber
+    phone_verif = PhoneVerification.query.filter_by(token=phone_token, verified=True).first()
+    if not phone_verif:
+        return jsonify({'error': 'Token de verificação inválido ou expirado. Verifique o WhatsApp novamente.'}), 400
+
+    phone_normalized = phone_verif.phone
+
+    # Garante que o número não foi vinculado a outra conta enquanto aguardava
+    if PhoneNumber.query.filter_by(phone=phone_normalized).first():
+        return jsonify({'error': 'Este número já foi vinculado a outra conta.'}), 409
 
     # Email único
     if User.query.filter_by(email=email).first():
@@ -230,6 +250,9 @@ def register():
                 db.session.add(device_trial)
 
     db.session.add(sub)
+    # Vincula o número verificado à conta
+    phone_number = PhoneNumber(phone=phone_normalized, user_id=user.id)
+    db.session.add(phone_number)
     db.session.commit()
     return jsonify(user_response(user)), 201
 
@@ -339,6 +362,9 @@ def api_me():
     if not sub:
         sub = Subscription(user_id=user.id, plan='free', status='free')
         db.session.add(sub)
+    # Vincula o número verificado à conta
+    phone_number = PhoneNumber(phone=phone_normalized, user_id=user.id)
+    db.session.add(phone_number)
         db.session.commit()
     data = user.to_dict()
     data['subscription'] = sub.to_dict()
@@ -423,6 +449,10 @@ try:
 except Exception as e:
     app.logger.warning(f'subscription_bp nao carregado: {e}')
 
+# WhatsApp OTP verification
+from routes.whatsapp import whatsapp_bp
+app.register_blueprint(whatsapp_bp)
+
 app.jwt_required  = jwt_required
 app.current_user  = current_user
 
@@ -453,6 +483,11 @@ with app.app_context():
                 "CREATE UNIQUE INDEX IF NOT EXISTS uq_users_name_lower ON users (LOWER(name))",
                 "CREATE TABLE IF NOT EXISTS device_trials (id SERIAL PRIMARY KEY, device_id VARCHAR(200) UNIQUE NOT NULL, user_id INTEGER REFERENCES users(id) ON DELETE CASCADE, used_at TIMESTAMP DEFAULT NOW())",
                 "CREATE INDEX IF NOT EXISTS idx_device_trials_device_id ON device_trials (device_id)",
+                "CREATE TABLE IF NOT EXISTS phone_verifications (id SERIAL PRIMARY KEY, phone VARCHAR(30) NOT NULL, code VARCHAR(6) NOT NULL, token VARCHAR(64), expires_at TIMESTAMP NOT NULL, verified BOOLEAN DEFAULT FALSE, created_at TIMESTAMP DEFAULT NOW())",
+                "CREATE INDEX IF NOT EXISTS idx_phone_verif_phone ON phone_verifications (phone)",
+                "CREATE INDEX IF NOT EXISTS idx_phone_verif_token ON phone_verifications (token)",
+                "CREATE TABLE IF NOT EXISTS phone_numbers (id SERIAL PRIMARY KEY, phone VARCHAR(30) UNIQUE NOT NULL, user_id INTEGER UNIQUE REFERENCES users(id) ON DELETE CASCADE, verified_at TIMESTAMP DEFAULT NOW())",
+                "CREATE INDEX IF NOT EXISTS idx_phone_numbers_phone ON phone_numbers (phone)",
                 "CREATE TABLE IF NOT EXISTS maintenance_logs (id SERIAL PRIMARY KEY, user_id INTEGER REFERENCES users(id) ON DELETE CASCADE, part_id INTEGER REFERENCES parts(id) ON DELETE SET NULL, part_name VARCHAR(120) DEFAULT \'\', km_odometro FLOAT DEFAULT 0, km_rodado FLOAT DEFAULT 0, custo FLOAT DEFAULT 0, note VARCHAR(300) DEFAULT \'\', date VARCHAR(10) NOT NULL, created_at TIMESTAMP DEFAULT NOW())",
             ]
             for sql in migrations:
