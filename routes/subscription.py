@@ -17,9 +17,8 @@ import os
 import hmac
 import hashlib
 import requests
-from datetime import date, timedelta
-from flask import (Blueprint, jsonify, request, session,
-                   redirect, url_for, render_template, current_app)
+from datetime import date, timedelta, datetime, timezone
+from flask import Blueprint, jsonify, request, current_app, g
 from models import db, User, Subscription
 
 subscription_bp = Blueprint('subscription', __name__)
@@ -57,35 +56,6 @@ def get_or_create_subscription(user):
     return sub
 
 
-# ── Paginas ────────────────────────────────────────────────────────────────────
-
-@subscription_bp.route('/assinar')
-def assinar():
-    uid = session.get('user_id')
-    if not uid:
-        return redirect(url_for('login'))
-    user = User.query.get(uid)
-    sub  = get_or_create_subscription(user)
-    return render_template('assinar.html', user=user, sub=sub,
-                           price=plan_price(), trial_days=trial_days(),
-                           is_sandbox=is_sandbox())
-
-
-@subscription_bp.route('/assinar/sucesso')
-def assinar_sucesso():
-    uid = session.get('user_id')
-    if not uid:
-        return redirect(url_for('login'))
-    user = User.query.get(uid)
-    sub  = get_or_create_subscription(user)
-    return render_template('assinar_sucesso.html', user=user, sub=sub,
-                           trial_days=trial_days())
-
-
-@subscription_bp.route('/assinar/cancelado')
-def assinar_cancelado():
-    return redirect(url_for('subscription.assinar') + '?msg=cancelado')
-
 
 # ── API: Cartao — cria Preapproval recorrente ──────────────────────────────────
 
@@ -95,9 +65,18 @@ def create_card_subscription():
     Cria Preapproval com free_trial de trial_days() dias.
     Retorna init_point para redirecionar ao checkout do MP.
     """
-    uid = session.get('user_id')
-    if not uid:
+    jwt_required = current_app.jwt_required
+    # inline JWT check
+    auth = request.headers.get('Authorization', '')
+    if not auth.startswith('Bearer '):
         return jsonify({'error': 'Nao autenticado'}), 401
+    import jwt as pyjwt
+    try:
+        secret = os.environ.get('JWT_SECRET_KEY', 'jwt-troque-em-producao')
+        payload = pyjwt.decode(auth.split(' ', 1)[1], secret, algorithms=['HS256'])
+        uid = payload['user_id']
+    except Exception:
+        return jsonify({'error': 'Token invalido'}), 401
 
     user = User.query.get(uid)
     if not user:
@@ -185,9 +164,18 @@ def create_pix_payment():
     Retorna qr_code (base64 da imagem) e qr_code_base64 para exibir na tela.
     O usuario paga pelo app do banco e o webhook confirma automaticamente.
     """
-    uid = session.get('user_id')
-    if not uid:
+    jwt_required = current_app.jwt_required
+    # inline JWT check
+    auth = request.headers.get('Authorization', '')
+    if not auth.startswith('Bearer '):
         return jsonify({'error': 'Nao autenticado'}), 401
+    import jwt as pyjwt
+    try:
+        secret = os.environ.get('JWT_SECRET_KEY', 'jwt-troque-em-producao')
+        payload = pyjwt.decode(auth.split(' ', 1)[1], secret, algorithms=['HS256'])
+        uid = payload['user_id']
+    except Exception:
+        return jsonify({'error': 'Token invalido'}), 401
 
     user = User.query.get(uid)
     if not user:
@@ -479,9 +467,18 @@ def subscription_status():
 @subscription_bp.route('/api/subscription/cancel', methods=['POST'])
 def cancel_subscription():
     """Cancela o Preapproval no MP. Acesso continua ate fim do periodo pago."""
-    uid = session.get('user_id')
-    if not uid:
+    jwt_required = current_app.jwt_required
+    # inline JWT check
+    auth = request.headers.get('Authorization', '')
+    if not auth.startswith('Bearer '):
         return jsonify({'error': 'Nao autenticado'}), 401
+    import jwt as pyjwt
+    try:
+        secret = os.environ.get('JWT_SECRET_KEY', 'jwt-troque-em-producao')
+        payload = pyjwt.decode(auth.split(' ', 1)[1], secret, algorithms=['HS256'])
+        uid = payload['user_id']
+    except Exception:
+        return jsonify({'error': 'Token invalido'}), 401
 
     user = User.query.get(uid)
     if not user:
@@ -521,7 +518,16 @@ def cancel_subscription():
 
 @subscription_bp.route('/api/subscription/debug')
 def debug_config():
-    uid   = session.get('user_id')
+    auth  = request.headers.get('Authorization', '')
+    uid   = None
+    if auth.startswith('Bearer '):
+        import jwt as pyjwt
+        try:
+            secret = os.environ.get('JWT_SECRET_KEY', 'jwt-troque-em-producao')
+            payload = pyjwt.decode(auth.split(' ', 1)[1], secret, algorithms=['HS256'])
+            uid = payload['user_id']
+        except Exception:
+            pass
     admin = User.query.get(uid) if uid else None
     if not admin or not admin.is_admin:
         return jsonify({'error': 'Acesso negado'}), 403
@@ -578,7 +584,16 @@ def debug_config():
 
 @subscription_bp.route('/api/admin/subscription/activate', methods=['POST'])
 def admin_activate():
-    uid   = session.get('user_id')
+    auth  = request.headers.get('Authorization', '')
+    uid   = None
+    if auth.startswith('Bearer '):
+        import jwt as pyjwt
+        try:
+            secret = os.environ.get('JWT_SECRET_KEY', 'jwt-troque-em-producao')
+            payload = pyjwt.decode(auth.split(' ', 1)[1], secret, algorithms=['HS256'])
+            uid = payload['user_id']
+        except Exception:
+            pass
     admin = User.query.get(uid) if uid else None
     if not admin or not admin.is_admin:
         return jsonify({'error': 'Acesso negado'}), 403
@@ -607,7 +622,16 @@ def admin_activate():
 
 @subscription_bp.route('/api/admin/subscription/revoke', methods=['POST'])
 def admin_revoke():
-    uid   = session.get('user_id')
+    auth  = request.headers.get('Authorization', '')
+    uid   = None
+    if auth.startswith('Bearer '):
+        import jwt as pyjwt
+        try:
+            secret = os.environ.get('JWT_SECRET_KEY', 'jwt-troque-em-producao')
+            payload = pyjwt.decode(auth.split(' ', 1)[1], secret, algorithms=['HS256'])
+            uid = payload['user_id']
+        except Exception:
+            pass
     admin = User.query.get(uid) if uid else None
     if not admin or not admin.is_admin:
         return jsonify({'error': 'Acesso negado'}), 403

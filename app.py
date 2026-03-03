@@ -115,17 +115,9 @@ def register():
     user.set_password(password)
     db.session.add(user)
     db.session.flush()  # pega o user.id sem commit
-    # Trial PRO de 7 dias automaticamente
+    # Plano free ao cadastrar — trial só ao assinar
     from models import Subscription
-    from datetime import datetime, timezone, timedelta
-    trial_expires = datetime.now(timezone.utc) + timedelta(days=TRIAL_DAYS)
-    sub = Subscription(
-        user_id    = user.id,
-        plan       = 'pro',
-        status     = 'trial',
-        expires_at = trial_expires,
-        expiry_date= trial_expires,
-    )
+    sub = Subscription(user_id=user.id, plan='free', status='free')
     db.session.add(sub)
     db.session.commit()
     return jsonify(user_response(user)), 201
@@ -267,7 +259,14 @@ from routes.goals   import goals_bp
 app.register_blueprint(entries_bp, url_prefix='/api/entries')
 app.register_blueprint(parts_bp,   url_prefix='/api/parts')
 app.register_blueprint(gastos_bp,  url_prefix='/api/gastos')
-app.register_blueprint(goals_bp,   url_prefix='/api/goals')
+app.register_blueprint(goals_bp,        url_prefix='/api/goals')
+
+# Importa e registra subscription
+try:
+    from routes.subscription import subscription_bp
+    app.register_blueprint(subscription_bp)
+except Exception as e:
+    app.logger.warning(f'subscription_bp nao carregado: {e}')
 
 app.jwt_required  = jwt_required
 app.current_user  = current_user
@@ -300,6 +299,41 @@ with app.app_context():
             conn.commit()
     except Exception as e:
         app.logger.warning(f'Auto-migrate warning: {e}')
+
+
+# ── Job de expiração de planos ─────────────────────────────────────────────────
+def expire_subscriptions():
+    """
+    Roda a cada hora via thread. Verifica assinaturas expiradas
+    e muda status para 'expired'. Trial cancelado vira 'expired' também.
+    """
+    with app.app_context():
+        try:
+            from datetime import datetime, timezone
+            from models import Subscription
+            now = datetime.now(timezone.utc).date()
+            expired = Subscription.query.filter(
+                Subscription.plan == 'pro',
+                Subscription.status.in_(['trial', 'active']),
+                Subscription.expiry_date < now,
+            ).all()
+            for sub in expired:
+                sub.status = 'expired'
+                app.logger.info(f'Plano expirado: user_id={sub.user_id}')
+            if expired:
+                db.session.commit()
+        except Exception as e:
+            app.logger.error(f'expire_subscriptions error: {e}')
+
+import threading
+def _start_expiry_job():
+    import time
+    while True:
+        expire_subscriptions()
+        time.sleep(3600)  # a cada 1 hora
+
+_expiry_thread = threading.Thread(target=_start_expiry_job, daemon=True)
+_expiry_thread.start()
 
 if __name__ == '__main__':
     app.run(debug=True, host='0.0.0.0', port=int(os.environ.get('PORT', 5000)))
