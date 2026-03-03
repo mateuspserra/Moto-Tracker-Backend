@@ -129,8 +129,17 @@ def user_response(user):
     from models import Subscription
     sub = user.subscription
     if not sub:
-        sub = Subscription(user_id=user.id, plan='free', status='free')
+        if user.is_admin:
+            sub = Subscription(user_id=user.id, plan='pro', status='lifetime', expiry_date=None)
+        else:
+            sub = Subscription(user_id=user.id, plan='free', status='free')
         db.session.add(sub)
+        db.session.commit()
+    elif user.is_admin and sub.status != 'lifetime':
+        # Migra admin existente para lifetime
+        sub.plan        = 'pro'
+        sub.status      = 'lifetime'
+        sub.expiry_date = None
         db.session.commit()
     return {
         'token': make_token(user.id),
@@ -196,25 +205,29 @@ def register():
     from models import Subscription, DeviceTrial
     from datetime import datetime, timezone, timedelta
 
-    # Verifica se este dispositivo já usou o trial
-    device_already_used = bool(device_id and DeviceTrial.query.filter_by(device_id=device_id).first())
-
-    if device_already_used:
-        # Dispositivo já teve trial — cadastra direto no plano free
-        sub = Subscription(user_id=user.id, plan='free', status='free')
+    if is_admin:
+        # Admin recebe plano lifetime — nunca expira
+        sub = Subscription(user_id=user.id, plan='pro', status='lifetime', expiry_date=None)
     else:
-        # Primeiro cadastro no dispositivo — ativa trial de 7 dias automaticamente
-        trial_end = datetime.now(timezone.utc) + timedelta(days=TRIAL_DAYS)
-        sub = Subscription(
-            user_id=user.id,
-            plan='pro',
-            status='trial',
-            expiry_date=trial_end,
-        )
-        # Registra uso do trial neste dispositivo
-        if device_id:
-            device_trial = DeviceTrial(device_id=device_id, user_id=user.id)
-            db.session.add(device_trial)
+        # Verifica se este dispositivo já usou o trial
+        device_already_used = bool(device_id and DeviceTrial.query.filter_by(device_id=device_id).first())
+
+        if device_already_used:
+            # Dispositivo já teve trial — cadastra direto no plano free
+            sub = Subscription(user_id=user.id, plan='free', status='free')
+        else:
+            # Primeiro cadastro no dispositivo — ativa trial de 7 dias automaticamente
+            trial_end = datetime.now(timezone.utc) + timedelta(days=TRIAL_DAYS)
+            sub = Subscription(
+                user_id=user.id,
+                plan='pro',
+                status='trial',
+                expiry_date=trial_end,
+            )
+            # Registra uso do trial neste dispositivo
+            if device_id:
+                device_trial = DeviceTrial(device_id=device_id, user_id=user.id)
+                db.session.add(device_trial)
 
     db.session.add(sub)
     db.session.commit()
@@ -466,6 +479,7 @@ def expire_subscriptions():
             expired = Subscription.query.filter(
                 Subscription.plan == 'pro',
                 Subscription.status.in_(['trial', 'active']),
+                Subscription.status != 'lifetime',
                 Subscription.expiry_date < now,
             ).all()
             for sub in expired:
