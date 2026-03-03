@@ -205,10 +205,12 @@ def update_password():
 from routes.entries import entries_bp
 from routes.parts   import parts_bp
 from routes.gastos  import gastos_bp
+from routes.goals   import goals_bp
 
 app.register_blueprint(entries_bp, url_prefix='/api/entries')
 app.register_blueprint(parts_bp,   url_prefix='/api/parts')
 app.register_blueprint(gastos_bp,  url_prefix='/api/gastos')
+app.register_blueprint(goals_bp,   url_prefix='/api/goals')
 
 app.jwt_required  = jwt_required
 app.current_user  = current_user
@@ -229,6 +231,7 @@ with app.app_context():
                 "ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS mp_subscription_id VARCHAR(120)",
                 "ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS mp_payer_email VARCHAR(120)",
                 "ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS last_payment_date DATE",
+                "CREATE TABLE IF NOT EXISTS goals (id SERIAL PRIMARY KEY, user_id INTEGER UNIQUE REFERENCES users(id) ON DELETE CASCADE, meta_dia FLOAT DEFAULT 0.0, meta_semana FLOAT DEFAULT 0.0, created_at TIMESTAMP DEFAULT NOW())",
             ]
             for sql in migrations:
                 try:

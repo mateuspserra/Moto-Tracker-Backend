@@ -19,6 +19,7 @@ class User(db.Model):
     parts        = db.relationship('Part',         backref='user', lazy=True, cascade='all, delete-orphan')
     gastos       = db.relationship('Gasto',        backref='user', lazy=True, cascade='all, delete-orphan')
     subscription = db.relationship('Subscription', backref='user', uselist=False, cascade='all, delete-orphan')
+    goal         = db.relationship('Goal', backref='user', uselist=False, cascade='all, delete-orphan')
 
     def set_password(self, password):
         self.password_hash = generate_password_hash(password)
@@ -125,4 +126,19 @@ class Subscription(db.Model):
             'plan':       self.plan,
             'status':     self.status,
             'expires_at': exp.isoformat() if exp else None,
+        }
+
+class Goal(db.Model):
+    __tablename__ = 'goals'
+
+    id          = db.Column(db.Integer, primary_key=True)
+    user_id     = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False, unique=True)
+    meta_dia    = db.Column(db.Float, default=0.0)
+    meta_semana = db.Column(db.Float, default=0.0)
+    created_at  = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
+
+    def to_dict(self):
+        return {
+            'meta_dia':    self.meta_dia,
+            'meta_semana': self.meta_semana,
         }
