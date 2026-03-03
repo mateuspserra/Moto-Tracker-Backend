@@ -35,7 +35,6 @@ app.secret_key = _SECRET_KEY
 # ── CORS restrito às origens permitidas ───────────────────────────────────────
 _ALLOWED_ORIGINS = [o.strip() for o in os.environ.get('ALLOWED_ORIGINS', '').split(',') if o.strip()]
 if not _ALLOWED_ORIGINS:
-    # Fallback: permite qualquer origem apenas em desenvolvimento local
     _ALLOWED_ORIGINS = ['*'] if not (os.environ.get('FLASK_ENV') == 'production' or os.environ.get('RAILWAY_ENVIRONMENT')) else []
 
 CORS(app, resources={r"/api/*": {"origins": _ALLOWED_ORIGINS or '*'}})
@@ -46,7 +45,6 @@ app.wsgi_app = ProxyFix(app.wsgi_app, x_proto=1, x_host=1)
 
 # ── Banco de dados ─────────────────────────────────────────────────────────────
 DATABASE_URL = os.environ.get('DATABASE_URL', 'sqlite:///dev.db')
-# Tenta psycopg3 primeiro, cai para psycopg2 se nao estiver instalado
 try:
     import psycopg  # noqa (psycopg3)
     _pg_driver = 'postgresql+psycopg'
@@ -72,7 +70,6 @@ from functools import wraps
 from collections import defaultdict
 
 # ── Rate limiting simples (em memória) ────────────────────────────────────────
-# Estrutura: { ip: [(timestamp, endpoint), ...] }
 _rate_store: dict = defaultdict(list)
 _RATE_LIMITS = {
     'login':    (10, 300),   # 10 tentativas por 5 minutos
@@ -81,13 +78,11 @@ _RATE_LIMITS = {
 }
 
 def _check_rate_limit(endpoint: str) -> bool:
-    """Retorna True se a requisição está dentro do limite, False se deve ser bloqueada."""
     import time
     ip = request.headers.get('X-Forwarded-For', request.remote_addr or 'unknown').split(',')[0].strip()
     max_calls, window = _RATE_LIMITS.get(endpoint, (20, 60))
     now = time.time()
     key = f"{ip}:{endpoint}"
-    # Remove entradas antigas
     _rate_store[key] = [t for t in _rate_store[key] if now - t < window]
     if len(_rate_store[key]) >= max_calls:
         return False
@@ -134,12 +129,8 @@ def user_response(user):
         else:
             sub = Subscription(user_id=user.id, plan='free', status='free')
         db.session.add(sub)
-    # Vincula o número verificado à conta
-    phone_number = PhoneNumber(phone=phone_normalized, user_id=user.id)
-    db.session.add(phone_number)
         db.session.commit()
     elif user.is_admin and sub.status != 'lifetime':
-        # Migra admin existente para lifetime
         sub.plan        = 'pro'
         sub.status      = 'lifetime'
         sub.expiry_date = None
@@ -188,25 +179,8 @@ def register():
     password  = data.get('password', '')
     device_id = data.get('device_id', '').strip()
 
-    phone_token = data.get('phone_token', '').strip()
-
     if not email or not password or len(password) < 6:
         return jsonify({'error': 'Preencha todos os campos (senha mínimo 6 caracteres)'}), 400
-
-    # WhatsApp phone_token obrigatório
-    if not phone_token:
-        return jsonify({'error': 'Verificação de WhatsApp obrigatória. Verifique seu número antes de continuar.'}), 400
-
-    from models import PhoneVerification, PhoneNumber
-    phone_verif = PhoneVerification.query.filter_by(token=phone_token, verified=True).first()
-    if not phone_verif:
-        return jsonify({'error': 'Token de verificação inválido ou expirado. Verifique o WhatsApp novamente.'}), 400
-
-    phone_normalized = phone_verif.phone
-
-    # Garante que o número não foi vinculado a outra conta enquanto aguardava
-    if PhoneNumber.query.filter_by(phone=phone_normalized).first():
-        return jsonify({'error': 'Este número já foi vinculado a outra conta.'}), 409
 
     # Email único
     if User.query.filter_by(email=email).first():
@@ -226,17 +200,13 @@ def register():
     from datetime import datetime, timezone, timedelta
 
     if is_admin:
-        # Admin recebe plano lifetime — nunca expira
         sub = Subscription(user_id=user.id, plan='pro', status='lifetime', expiry_date=None)
     else:
-        # Verifica se este dispositivo já usou o trial
         device_already_used = bool(device_id and DeviceTrial.query.filter_by(device_id=device_id).first())
 
         if device_already_used:
-            # Dispositivo já teve trial — cadastra direto no plano free
             sub = Subscription(user_id=user.id, plan='free', status='free')
         else:
-            # Primeiro cadastro no dispositivo — ativa trial de 7 dias automaticamente
             trial_end = datetime.now(timezone.utc) + timedelta(days=TRIAL_DAYS)
             sub = Subscription(
                 user_id=user.id,
@@ -244,26 +214,17 @@ def register():
                 status='trial',
                 expiry_date=trial_end,
             )
-            # Registra uso do trial neste dispositivo
             if device_id:
                 device_trial = DeviceTrial(device_id=device_id, user_id=user.id)
                 db.session.add(device_trial)
 
     db.session.add(sub)
-    # Vincula o número verificado à conta
-    phone_number = PhoneNumber(phone=phone_normalized, user_id=user.id)
-    db.session.add(phone_number)
     db.session.commit()
     return jsonify(user_response(user)), 201
 
 
 # ── Envio de email via Resend ──────────────────────────────────────────────────
 def send_email(to_email, subject, html_body):
-    """
-    Envia email via Resend (https://resend.com).
-    Configure RESEND_API_KEY e EMAIL_FROM no Railway.
-    Fallback: loga no console se a chave nao estiver configurada.
-    """
     api_key  = os.environ.get('RESEND_API_KEY', '')
     from_addr = os.environ.get('EMAIL_FROM', 'noreply@mototracker.app')
     if not api_key:
@@ -303,12 +264,10 @@ def forgot_password():
     if not email:
         return jsonify({'error': 'Informe o email'}), 400
     user = User.query.filter_by(email=email).first()
-    # Não revelamos se o email existe ou não (segurança)
     if user:
         import secrets, hashlib
         token   = secrets.token_urlsafe(32)
         expires = datetime.now(timezone.utc) + timedelta(hours=2)
-        # Salva token hasheado no banco
         user.reset_token         = hashlib.sha256(token.encode()).hexdigest()
         user.reset_token_expires = expires
         db.session.commit()
@@ -362,9 +321,6 @@ def api_me():
     if not sub:
         sub = Subscription(user_id=user.id, plan='free', status='free')
         db.session.add(sub)
-    # Vincula o número verificado à conta
-    phone_number = PhoneNumber(phone=phone_normalized, user_id=user.id)
-    db.session.add(phone_number)
         db.session.commit()
     data = user.to_dict()
     data['subscription'] = sub.to_dict()
@@ -442,16 +398,11 @@ app.register_blueprint(parts_bp,   url_prefix='/api/parts')
 app.register_blueprint(gastos_bp,  url_prefix='/api/gastos')
 app.register_blueprint(goals_bp,        url_prefix='/api/goals')
 
-# Importa e registra subscription
 try:
     from routes.subscription import subscription_bp
     app.register_blueprint(subscription_bp)
 except Exception as e:
     app.logger.warning(f'subscription_bp nao carregado: {e}')
-
-# WhatsApp OTP verification
-from routes.whatsapp import whatsapp_bp
-app.register_blueprint(whatsapp_bp)
 
 app.jwt_required  = jwt_required
 app.current_user  = current_user
@@ -459,7 +410,6 @@ app.current_user  = current_user
 # ── Criar tabelas e migrar colunas novas automaticamente ──────────────────────
 with app.app_context():
     db.create_all()
-    # Adiciona colunas novas em tabelas existentes (seguro rodar sempre)
     try:
         from sqlalchemy import text
         with db.engine.connect() as conn:
@@ -472,29 +422,21 @@ with app.app_context():
                 "ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS mp_subscription_id VARCHAR(120)",
                 "ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS mp_payer_email VARCHAR(120)",
                 "ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS last_payment_date DATE",
-                # Migração: copia expires_at → expiry_date se expiry_date ainda estiver nulo e expires_at tiver valor
                 "UPDATE subscriptions SET expiry_date = expires_at WHERE expiry_date IS NULL AND expires_at IS NOT NULL",
-                # Remove coluna legada expires_at (PostgreSQL suporta; ignorado se já não existir)
                 "ALTER TABLE subscriptions DROP COLUMN IF EXISTS expires_at",
                 "CREATE TABLE IF NOT EXISTS goals (id SERIAL PRIMARY KEY, user_id INTEGER UNIQUE REFERENCES users(id) ON DELETE CASCADE, meta_dia FLOAT DEFAULT 0.0, meta_semana FLOAT DEFAULT 0.0, created_at TIMESTAMP DEFAULT NOW())",
                 "ALTER TABLE users ADD COLUMN IF NOT EXISTS reset_token VARCHAR(128)",
                 "ALTER TABLE users ADD COLUMN IF NOT EXISTS reset_token_expires TIMESTAMP",
-                # Torna nome de usuário único (ignora se constraint já existe)
                 "CREATE UNIQUE INDEX IF NOT EXISTS uq_users_name_lower ON users (LOWER(name))",
                 "CREATE TABLE IF NOT EXISTS device_trials (id SERIAL PRIMARY KEY, device_id VARCHAR(200) UNIQUE NOT NULL, user_id INTEGER REFERENCES users(id) ON DELETE CASCADE, used_at TIMESTAMP DEFAULT NOW())",
                 "CREATE INDEX IF NOT EXISTS idx_device_trials_device_id ON device_trials (device_id)",
-                "CREATE TABLE IF NOT EXISTS phone_verifications (id SERIAL PRIMARY KEY, phone VARCHAR(30) NOT NULL, code VARCHAR(6) NOT NULL, token VARCHAR(64), expires_at TIMESTAMP NOT NULL, verified BOOLEAN DEFAULT FALSE, created_at TIMESTAMP DEFAULT NOW())",
-                "CREATE INDEX IF NOT EXISTS idx_phone_verif_phone ON phone_verifications (phone)",
-                "CREATE INDEX IF NOT EXISTS idx_phone_verif_token ON phone_verifications (token)",
-                "CREATE TABLE IF NOT EXISTS phone_numbers (id SERIAL PRIMARY KEY, phone VARCHAR(30) UNIQUE NOT NULL, user_id INTEGER UNIQUE REFERENCES users(id) ON DELETE CASCADE, verified_at TIMESTAMP DEFAULT NOW())",
-                "CREATE INDEX IF NOT EXISTS idx_phone_numbers_phone ON phone_numbers (phone)",
-                "CREATE TABLE IF NOT EXISTS maintenance_logs (id SERIAL PRIMARY KEY, user_id INTEGER REFERENCES users(id) ON DELETE CASCADE, part_id INTEGER REFERENCES parts(id) ON DELETE SET NULL, part_name VARCHAR(120) DEFAULT \'\', km_odometro FLOAT DEFAULT 0, km_rodado FLOAT DEFAULT 0, custo FLOAT DEFAULT 0, note VARCHAR(300) DEFAULT \'\', date VARCHAR(10) NOT NULL, created_at TIMESTAMP DEFAULT NOW())",
+                "CREATE TABLE IF NOT EXISTS maintenance_logs (id SERIAL PRIMARY KEY, user_id INTEGER REFERENCES users(id) ON DELETE CASCADE, part_id INTEGER REFERENCES parts(id) ON DELETE SET NULL, part_name VARCHAR(120) DEFAULT \\'\\', km_odometro FLOAT DEFAULT 0, km_rodado FLOAT DEFAULT 0, custo FLOAT DEFAULT 0, note VARCHAR(300) DEFAULT \\'\\', date VARCHAR(10) NOT NULL, created_at TIMESTAMP DEFAULT NOW())",
             ]
             for sql in migrations:
                 try:
                     conn.execute(text(sql))
                 except Exception:
-                    pass  # coluna ja existe ou banco nao suporta IF NOT EXISTS
+                    pass
             conn.commit()
     except Exception as e:
         app.logger.warning(f'Auto-migrate warning: {e}')
@@ -502,10 +444,6 @@ with app.app_context():
 
 # ── Job de expiração de planos ─────────────────────────────────────────────────
 def expire_subscriptions():
-    """
-    Roda a cada hora via thread. Verifica assinaturas expiradas
-    e muda status para 'expired'. Trial cancelado vira 'expired' também.
-    """
     with app.app_context():
         try:
             from datetime import datetime, timezone
@@ -527,12 +465,6 @@ def expire_subscriptions():
 
 import threading
 def _start_expiry_job():
-    """
-    Job de expiração de planos PRO.
-    - Roda a cada hora verificando assinaturas vencidas.
-    - Reinicia automaticamente após qualquer exceção inesperada.
-    - Registra falhas consecutivas para alerta no log.
-    """
     import time
     consecutive_failures = 0
     MAX_CONSECUTIVE_FAILURES = 5
@@ -540,7 +472,7 @@ def _start_expiry_job():
     while True:
         try:
             expire_subscriptions()
-            consecutive_failures = 0          # reset ao ter sucesso
+            consecutive_failures = 0
         except Exception as e:
             consecutive_failures += 1
             with app.app_context():
@@ -552,7 +484,7 @@ def _start_expiry_job():
                         f'[EXPIRY_JOB] {consecutive_failures} falhas consecutivas! '
                         'Verifique a conexão com o banco de dados.'
                     )
-        time.sleep(3600)  # a cada 1 hora
+        time.sleep(3600)
 
 _expiry_thread = threading.Thread(target=_start_expiry_job, daemon=True)
 _expiry_thread.start()

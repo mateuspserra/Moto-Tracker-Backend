@@ -114,7 +114,6 @@ class Subscription(db.Model):
     user_id             = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False, unique=True)
     plan                = db.Column(db.String(30), default='free')
     status              = db.Column(db.String(30), default='free')
-    # Campo único de expiração — subscription.py e expire_subscriptions() usam este campo
     expiry_date         = db.Column(db.DateTime, nullable=True)
     mp_subscription_id  = db.Column(db.String(120), nullable=True)
     mp_payer_email      = db.Column(db.String(120), nullable=True)
@@ -151,9 +150,9 @@ class MaintenanceLog(db.Model):
     user_id       = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
     part_id       = db.Column(db.Integer, db.ForeignKey('parts.id'), nullable=True)
     part_name     = db.Column(db.String(120), nullable=False, default='')
-    km_odometro   = db.Column(db.Float, default=0.0)   # km do odômetro na troca
-    km_rodado     = db.Column(db.Float, default=0.0)   # km rodados desde a última troca
-    custo         = db.Column(db.Float, default=0.0)   # custo da troca (opcional)
+    km_odometro   = db.Column(db.Float, default=0.0)
+    km_rodado     = db.Column(db.Float, default=0.0)
+    custo         = db.Column(db.Float, default=0.0)
     note          = db.Column(db.String(300), default='')
     date          = db.Column(db.String(10), nullable=False)
     created_at    = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
@@ -175,7 +174,6 @@ class DeviceTrial(db.Model):
     """
     Registra quais device_ids já utilizaram o trial gratuito de 7 dias.
     Um dispositivo só pode ter um trial, independente de quantas contas criar.
-    O device_id é o androidId / identifierForVendor enviado pelo app no registro.
     """
     __tablename__ = 'device_trials'
 
@@ -183,36 +181,3 @@ class DeviceTrial(db.Model):
     device_id  = db.Column(db.String(200), unique=True, nullable=False, index=True)
     user_id    = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
     used_at    = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
-
-
-class PhoneVerification(db.Model):
-    """
-    OTP de verificação via WhatsApp.
-    - phone:      número normalizado ex: +5511999998888
-    - code:       6 dígitos gerados no envio
-    - expires_at: válido por 10 minutos
-    - verified:   True após confirmar o código
-    - token:      hash opaco enviado ao frontend para provar verificação
-    """
-    __tablename__ = 'phone_verifications'
-
-    id         = db.Column(db.Integer, primary_key=True)
-    phone      = db.Column(db.String(30), nullable=False, index=True)
-    code       = db.Column(db.String(6),  nullable=False)
-    token      = db.Column(db.String(64), nullable=True, index=True)
-    expires_at = db.Column(db.DateTime,   nullable=False)
-    verified   = db.Column(db.Boolean,    default=False)
-    created_at = db.Column(db.DateTime,   default=lambda: datetime.now(timezone.utc))
-
-
-class PhoneNumber(db.Model):
-    """
-    Telefones verificados vinculados a uma conta.
-    Garante unicidade: um número só pode estar em uma conta.
-    """
-    __tablename__ = 'phone_numbers'
-
-    id          = db.Column(db.Integer, primary_key=True)
-    phone       = db.Column(db.String(30), unique=True, nullable=False, index=True)
-    user_id     = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False, unique=True)
-    verified_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
