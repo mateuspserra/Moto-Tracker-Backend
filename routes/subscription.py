@@ -1,7 +1,7 @@
 """
 routes/subscription.py — Gateway Mercado Pago com dois fluxos:
 
-CARTAO  → Preapproval recorrente com free_trial de trial_days() dias
+CARTAO  → Preapproval recorrente mensal sem trial (trial é concedido no cadastro)
           Cobra automaticamente todo mes apos o trial.
 
 PIX     → Pagamento unico via /v1/payments com metodo pix
@@ -62,7 +62,7 @@ def get_or_create_subscription(user):
 @subscription_bp.route('/api/subscription/create', methods=['POST'])
 def create_card_subscription():
     """
-    Cria Preapproval com free_trial de trial_days() dias.
+    Cria Preapproval recorrente mensal. Trial já foi concedido no cadastro do usuário.
     Retorna init_point para redirecionar ao checkout do MP.
     """
     jwt_required = current_app.jwt_required
@@ -88,8 +88,7 @@ def create_card_subscription():
     sub = get_or_create_subscription(user)
 
     payload = {
-        'reason': 'Moto Tracker Pro — {} dias gratis, depois R$ {:.2f}/mes'.format(
-            trial_days(), plan_price()),
+        'reason': 'Moto Tracker Pro — R$ {:.2f}/mes'.format(plan_price()),
         'external_reference': str(user.id),
         'payer_email': user.email,
         'auto_recurring': {
@@ -97,10 +96,6 @@ def create_card_subscription():
             'frequency_type':     'months',
             'transaction_amount': plan_price(),
             'currency_id':        'BRL',
-            'free_trial': {
-                'frequency':      trial_days(),
-                'frequency_type': 'days',
-            },
         },
         'back_url':         '{}/assinar/sucesso'.format(app_url()),
         'notification_url': '{}/api/subscription/webhook'.format(app_url()),
