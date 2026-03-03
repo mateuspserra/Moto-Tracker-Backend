@@ -165,6 +165,42 @@ def api_summary():
 def health():
     return jsonify({'status': 'ok'}), 200
 
+
+# ── /api/me/name ───────────────────────────────────────────────────────────────
+@app.route('/api/me/name', methods=['PUT'])
+@jwt_required
+def update_name():
+    user = current_user()
+    if not user:
+        return jsonify({'error': 'Usuário não encontrado'}), 404
+    data = request.get_json() or {}
+    name = data.get('name', '').strip()
+    if not name:
+        return jsonify({'error': 'Nome não pode ser vazio'}), 400
+    user.name = name
+    db.session.commit()
+    return jsonify(user.to_dict())
+
+
+# ── /api/me/password ───────────────────────────────────────────────────────────
+@app.route('/api/me/password', methods=['PUT'])
+@jwt_required
+def update_password():
+    user = current_user()
+    if not user:
+        return jsonify({'error': 'Usuário não encontrado'}), 404
+    data = request.get_json() or {}
+    old_password = data.get('old_password', '')
+    new_password = data.get('new_password', '')
+    if not user.check_password(old_password):
+        return jsonify({'error': 'Senha atual incorreta'}), 400
+    if len(new_password) < 6:
+        return jsonify({'error': 'Nova senha deve ter ao menos 6 caracteres'}), 400
+    user.set_password(new_password)
+    db.session.commit()
+    return jsonify({'ok': True})
+
+
 # ── Blueprints ─────────────────────────────────────────────────────────────────
 from routes.entries import entries_bp
 from routes.parts   import parts_bp
@@ -185,10 +221,14 @@ with app.app_context():
         from sqlalchemy import text
         with db.engine.connect() as conn:
             migrations = [
-                "ALTER TABLE gastos ADD COLUMN IF NOT EXISTS litros FLOAT DEFAULT 0.0",
-                "ALTER TABLE gastos ADD COLUMN IF NOT EXISTS km_odometro FLOAT DEFAULT 0.0",
-                "ALTER TABLE parts  ADD COLUMN IF NOT EXISTS warn_pct INTEGER DEFAULT 20",
-                "ALTER TABLE parts  ADD COLUMN IF NOT EXISTS km_app_at_troca FLOAT DEFAULT 0.0",
+                "ALTER TABLE gastos        ADD COLUMN IF NOT EXISTS litros FLOAT DEFAULT 0.0",
+                "ALTER TABLE gastos        ADD COLUMN IF NOT EXISTS km_odometro FLOAT DEFAULT 0.0",
+                "ALTER TABLE parts         ADD COLUMN IF NOT EXISTS warn_pct INTEGER DEFAULT 20",
+                "ALTER TABLE parts         ADD COLUMN IF NOT EXISTS km_app_at_troca FLOAT DEFAULT 0.0",
+                "ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS expiry_date TIMESTAMP",
+                "ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS mp_subscription_id VARCHAR(120)",
+                "ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS mp_payer_email VARCHAR(120)",
+                "ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS last_payment_date DATE",
             ]
             for sql in migrations:
                 try:

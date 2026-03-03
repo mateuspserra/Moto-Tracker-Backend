@@ -107,16 +107,22 @@ class Gasto(db.Model):
 class Subscription(db.Model):
     __tablename__ = 'subscriptions'
 
-    id         = db.Column(db.Integer, primary_key=True)
-    user_id    = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False, unique=True)
-    plan       = db.Column(db.String(30), default='free')
-    status     = db.Column(db.String(30), default='free')
-    expires_at = db.Column(db.DateTime, nullable=True)
-    created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
+    id                  = db.Column(db.Integer, primary_key=True)
+    user_id             = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False, unique=True)
+    plan                = db.Column(db.String(30), default='free')
+    status              = db.Column(db.String(30), default='free')
+    expires_at          = db.Column(db.DateTime, nullable=True)
+    # Alias usado pelo subscription.py (mapeia para expires_at)
+    expiry_date         = db.Column(db.DateTime, nullable=True)
+    mp_subscription_id  = db.Column(db.String(120), nullable=True)
+    mp_payer_email      = db.Column(db.String(120), nullable=True)
+    last_payment_date   = db.Column(db.Date, nullable=True)
+    created_at          = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
 
     def to_dict(self):
+        exp = self.expiry_date or self.expires_at
         return {
             'plan':       self.plan,
             'status':     self.status,
-            'expires_at': self.expires_at.isoformat() if self.expires_at else None,
+            'expires_at': exp.isoformat() if exp else None,
         }
