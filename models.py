@@ -10,7 +10,7 @@ class User(db.Model):
 
     id            = db.Column(db.Integer, primary_key=True)
     email         = db.Column(db.String(120), unique=True, nullable=False)
-    name          = db.Column(db.String(120), nullable=False, default='')
+    name          = db.Column(db.String(120), unique=True, nullable=False, default='')
     password_hash = db.Column(db.String(256))
     is_admin             = db.Column(db.Boolean, default=False)
     reset_token          = db.Column(db.String(128), nullable=True)
@@ -169,3 +169,17 @@ class MaintenanceLog(db.Model):
             'note':        self.note,
             'date':        self.date,
         }
+
+
+class DeviceTrial(db.Model):
+    """
+    Registra quais device_ids já utilizaram o trial gratuito de 7 dias.
+    Um dispositivo só pode ter um trial, independente de quantas contas criar.
+    O device_id é o androidId / identifierForVendor enviado pelo app no registro.
+    """
+    __tablename__ = 'device_trials'
+
+    id         = db.Column(db.Integer, primary_key=True)
+    device_id  = db.Column(db.String(200), unique=True, nullable=False, index=True)
+    user_id    = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
+    used_at    = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))

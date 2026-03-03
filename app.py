@@ -170,22 +170,52 @@ def login():
 def register():
     if not _check_rate_limit('register'):
         return jsonify({'error': 'Muitas tentativas. Aguarde antes de criar uma nova conta.'}), 429
-    data     = request.get_json() or {}
-    email    = data.get('email', '').strip().lower()
-    name     = data.get('name', '').strip()
-    password = data.get('password', '')
+    data      = request.get_json() or {}
+    email     = data.get('email', '').strip().lower()
+    name      = data.get('name', '').strip()
+    password  = data.get('password', '')
+    device_id = data.get('device_id', '').strip()
+
     if not email or not password or len(password) < 6:
         return jsonify({'error': 'Preencha todos os campos (senha mínimo 6 caracteres)'}), 400
+
+    # Email único
     if User.query.filter_by(email=email).first():
-        return jsonify({'error': 'Este email já está cadastrado'}), 409
+        return jsonify({'error': 'Este email já está cadastrado. Faça login ou recupere sua senha.'}), 409
+
+    # Nome único
+    if name and User.query.filter(db.func.lower(User.name) == name.lower()).first():
+        return jsonify({'error': 'Este nome de usuário já está em uso. Escolha outro nome.'}), 409
+
     is_admin = bool(ADMIN_EMAIL and email == ADMIN_EMAIL)
     user = User(email=email, name=name, is_admin=is_admin)
     user.set_password(password)
     db.session.add(user)
     db.session.flush()  # pega o user.id sem commit
-    # Plano free ao cadastrar — trial só ao assinar
-    from models import Subscription
-    sub = Subscription(user_id=user.id, plan='free', status='free')
+
+    from models import Subscription, DeviceTrial
+    from datetime import datetime, timezone, timedelta
+
+    # Verifica se este dispositivo já usou o trial
+    device_already_used = bool(device_id and DeviceTrial.query.filter_by(device_id=device_id).first())
+
+    if device_already_used:
+        # Dispositivo já teve trial — cadastra direto no plano free
+        sub = Subscription(user_id=user.id, plan='free', status='free')
+    else:
+        # Primeiro cadastro no dispositivo — ativa trial de 7 dias automaticamente
+        trial_end = datetime.now(timezone.utc) + timedelta(days=TRIAL_DAYS)
+        sub = Subscription(
+            user_id=user.id,
+            plan='pro',
+            status='trial',
+            expiry_date=trial_end,
+        )
+        # Registra uso do trial neste dispositivo
+        if device_id:
+            device_trial = DeviceTrial(device_id=device_id, user_id=user.id)
+            db.session.add(device_trial)
+
     db.session.add(sub)
     db.session.commit()
     return jsonify(user_response(user)), 201
@@ -406,6 +436,10 @@ with app.app_context():
                 "CREATE TABLE IF NOT EXISTS goals (id SERIAL PRIMARY KEY, user_id INTEGER UNIQUE REFERENCES users(id) ON DELETE CASCADE, meta_dia FLOAT DEFAULT 0.0, meta_semana FLOAT DEFAULT 0.0, created_at TIMESTAMP DEFAULT NOW())",
                 "ALTER TABLE users ADD COLUMN IF NOT EXISTS reset_token VARCHAR(128)",
                 "ALTER TABLE users ADD COLUMN IF NOT EXISTS reset_token_expires TIMESTAMP",
+                # Torna nome de usuário único (ignora se constraint já existe)
+                "CREATE UNIQUE INDEX IF NOT EXISTS uq_users_name_lower ON users (LOWER(name))",
+                "CREATE TABLE IF NOT EXISTS device_trials (id SERIAL PRIMARY KEY, device_id VARCHAR(200) UNIQUE NOT NULL, user_id INTEGER REFERENCES users(id) ON DELETE CASCADE, used_at TIMESTAMP DEFAULT NOW())",
+                "CREATE INDEX IF NOT EXISTS idx_device_trials_device_id ON device_trials (device_id)",
                 "CREATE TABLE IF NOT EXISTS maintenance_logs (id SERIAL PRIMARY KEY, user_id INTEGER REFERENCES users(id) ON DELETE CASCADE, part_id INTEGER REFERENCES parts(id) ON DELETE SET NULL, part_name VARCHAR(120) DEFAULT \'\', km_odometro FLOAT DEFAULT 0, km_rodado FLOAT DEFAULT 0, custo FLOAT DEFAULT 0, note VARCHAR(300) DEFAULT \'\', date VARCHAR(10) NOT NULL, created_at TIMESTAMP DEFAULT NOW())",
             ]
             for sql in migrations:
