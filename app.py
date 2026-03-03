@@ -18,10 +18,17 @@ app.wsgi_app = ProxyFix(app.wsgi_app, x_proto=1, x_host=1)
 
 # ── Banco de dados ─────────────────────────────────────────────────────────────
 DATABASE_URL = os.environ.get('DATABASE_URL', 'sqlite:///dev.db')
+# Tenta psycopg3 primeiro, cai para psycopg2 se nao estiver instalado
+try:
+    import psycopg  # noqa (psycopg3)
+    _pg_driver = 'postgresql+psycopg'
+except ImportError:
+    _pg_driver = 'postgresql+psycopg2'
+
 if DATABASE_URL.startswith('postgres://'):
-    DATABASE_URL = DATABASE_URL.replace('postgres://', 'postgresql+psycopg://', 1)
+    DATABASE_URL = DATABASE_URL.replace('postgres://', f'{_pg_driver}://', 1)
 elif DATABASE_URL.startswith('postgresql://'):
-    DATABASE_URL = DATABASE_URL.replace('postgresql://', 'postgresql+psycopg://', 1)
+    DATABASE_URL = DATABASE_URL.replace('postgresql://', f'{_pg_driver}://', 1)
 
 app.config['SQLALCHEMY_DATABASE_URI'] = DATABASE_URL
 app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
