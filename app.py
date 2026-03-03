@@ -270,15 +270,17 @@ def forgot_password():
         user.reset_token         = hashlib.sha256(token.encode()).hexdigest()
         user.reset_token_expires = expires
         db.session.commit()
-        app_url = os.environ.get('APP_URL', 'http://localhost:5000')
-        reset_link = f"{app_url}/reset-password?token={token}"
+        reset_link = f"mototracker://reset-password?token={token}"
+        app_url    = os.environ.get('APP_URL', 'http://localhost:5000')
+        fallback_link = f"{app_url}/reset-password?token={token}"
         html = f"""
         <div style="font-family:sans-serif;max-width:480px;margin:auto;background:#111;color:#fff;padding:32px;border-radius:12px">
           <h1 style="color:#FFD100;margin-bottom:8px">🛵 Moto Tracker</h1>
           <p style="color:#999">Você solicitou a redefinição de senha.</p>
           <a href="{reset_link}" style="display:inline-block;background:#FFD100;color:#000;font-weight:900;padding:14px 28px;border-radius:8px;text-decoration:none;margin:16px 0">
-            REDEFINIR SENHA
+            REDEFINIR SENHA NO APP
           </a>
+          <p style="color:#666;font-size:12px">Se o botão acima não abrir o app, <a href="{fallback_link}" style="color:#FFD100">clique aqui</a>.</p>
           <p style="color:#666;font-size:12px">Link válido por 2 horas. Se não foi você, ignore este email.</p>
         </div>
         """

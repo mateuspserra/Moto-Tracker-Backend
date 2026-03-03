@@ -44,6 +44,27 @@ def create_gasto():
     return _inner()
 
 
+@gastos_bp.route('/<int:gasto_id>', methods=['PUT'])
+def update_gasto(gasto_id):
+    jwt_required = current_app.jwt_required
+
+    @jwt_required
+    def _inner():
+        user = current_app.current_user()
+        gasto = Gasto.query.filter_by(id=gasto_id, user_id=user.id).first()
+        if not gasto:
+            return jsonify({'error': 'Gasto não encontrado'}), 404
+        data = request.get_json() or {}
+        if 'date'   in data: gasto.date         = data['date']
+        if 'valor'  in data: gasto.valor         = float(data['valor'])
+        if 'litros' in data: gasto.litros        = float(data['litros'])
+        if 'km'     in data: gasto.km_odometro   = float(data['km'])
+        db.session.commit()
+        return jsonify(gasto.to_dict())
+
+    return _inner()
+
+
 @gastos_bp.route('/<int:gasto_id>', methods=['DELETE'])
 def delete_gasto(gasto_id):
     jwt_required = current_app.jwt_required
