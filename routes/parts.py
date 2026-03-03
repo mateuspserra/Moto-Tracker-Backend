@@ -56,6 +56,7 @@ def update_part(part_id):
         if 'name'            in data: part.name            = data['name']
         if 'interval_km'     in data: part.interval_km     = float(data['interval_km'])
         if 'last_troca_km'   in data: part.last_troca_km   = float(data['last_troca_km'])
+        if 'km_app_at_troca' in data: part.km_app_at_troca = float(data['km_app_at_troca'])
         if 'warn_pct'        in data: part.warn_pct        = int(data['warn_pct'])
         if 'last_troca_date' in data: part.last_troca_date = data['last_troca_date']
         if 'note'            in data: part.note            = data['note']
