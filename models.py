@@ -144,3 +144,30 @@ class Goal(db.Model):
             'meta_dia':    self.meta_dia,
             'meta_semana': self.meta_semana,
         }
+
+class MaintenanceLog(db.Model):
+    """Histórico de trocas de peças — cada troca registrada vira uma linha aqui."""
+    __tablename__ = 'maintenance_logs'
+
+    id            = db.Column(db.Integer, primary_key=True)
+    user_id       = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
+    part_id       = db.Column(db.Integer, db.ForeignKey('parts.id'), nullable=True)
+    part_name     = db.Column(db.String(120), nullable=False, default='')
+    km_odometro   = db.Column(db.Float, default=0.0)   # km do odômetro na troca
+    km_rodado     = db.Column(db.Float, default=0.0)   # km rodados desde a última troca
+    custo         = db.Column(db.Float, default=0.0)   # custo da troca (opcional)
+    note          = db.Column(db.String(300), default='')
+    date          = db.Column(db.String(10), nullable=False)
+    created_at    = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
+
+    def to_dict(self):
+        return {
+            'id':          self.id,
+            'part_id':     self.part_id,
+            'part_name':   self.part_name,
+            'km_odometro': self.km_odometro,
+            'km_rodado':   self.km_rodado,
+            'custo':       self.custo,
+            'note':        self.note,
+            'date':        self.date,
+        }
