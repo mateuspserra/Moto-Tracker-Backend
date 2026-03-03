@@ -144,7 +144,6 @@ def user_response(user):
             'is_admin': user.is_admin,
         },
         'subscription': sub.to_dict(),
-        'trial_days': TRIAL_DAYS,
     }
 
 # ── Auth endpoints ─────────────────────────────────────────────────────────────
@@ -324,7 +323,6 @@ def api_me():
         db.session.commit()
     data = user.to_dict()
     data['subscription'] = sub.to_dict()
-    data['trial_days']   = TRIAL_DAYS
     return jsonify(data)
 
 # ── /api/summary ───────────────────────────────────────────────────────────────
