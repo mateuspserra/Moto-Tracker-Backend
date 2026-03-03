@@ -88,6 +88,11 @@ def user_response(user):
     }
 
 # ── Auth endpoints ─────────────────────────────────────────────────────────────
+
+@app.route('/api/health')
+def health():
+    return jsonify({'ok': True, 'ts': datetime.now(timezone.utc).isoformat()})
+
 @app.route('/api/auth/login', methods=['POST'])
 def login():
     data     = request.get_json() or {}
@@ -123,6 +128,43 @@ def register():
     return jsonify(user_response(user)), 201
 
 
+# ── Envio de email via Resend ──────────────────────────────────────────────────
+def send_email(to_email, subject, html_body):
+    """
+    Envia email via Resend (https://resend.com).
+    Configure RESEND_API_KEY e EMAIL_FROM no Railway.
+    Fallback: loga no console se a chave nao estiver configurada.
+    """
+    api_key  = os.environ.get('RESEND_API_KEY', '')
+    from_addr = os.environ.get('EMAIL_FROM', 'noreply@mototracker.app')
+    if not api_key:
+        app.logger.warning(f'[EMAIL] RESEND_API_KEY ausente. Para: {to_email} | {subject}')
+        return False
+    try:
+        import urllib.request, json as _json
+        payload = _json.dumps({
+            'from':    from_addr,
+            'to':      [to_email],
+            'subject': subject,
+            'html':    html_body,
+        }).encode()
+        req = urllib.request.Request(
+            'https://api.resend.com/emails',
+            data=payload,
+            headers={
+                'Authorization': f'Bearer {api_key}',
+                'Content-Type':  'application/json',
+            },
+            method='POST',
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            app.logger.info(f'[EMAIL] Enviado para {to_email}: {resp.status}')
+            return True
+    except Exception as e:
+        app.logger.error(f'[EMAIL] Erro ao enviar para {to_email}: {e}')
+        return False
+
+
 @app.route('/api/auth/forgot-password', methods=['POST'])
 def forgot_password():
     data  = request.get_json() or {}
@@ -139,9 +181,20 @@ def forgot_password():
         user.reset_token         = hashlib.sha256(token.encode()).hexdigest()
         user.reset_token_expires = expires
         db.session.commit()
-        # TODO: enviar email com link contendo o token
-        # Ex: https://seuapp.com/reset-password?token={token}
-        app.logger.info(f"[RESET] token para {email}: {token}")
+        app_url = os.environ.get('APP_URL', 'http://localhost:5000')
+        reset_link = f"{app_url}/reset-password?token={token}"
+        html = f"""
+        <div style="font-family:sans-serif;max-width:480px;margin:auto;background:#111;color:#fff;padding:32px;border-radius:12px">
+          <h1 style="color:#FFD100;margin-bottom:8px">🛵 Moto Tracker</h1>
+          <p style="color:#999">Você solicitou a redefinição de senha.</p>
+          <a href="{reset_link}" style="display:inline-block;background:#FFD100;color:#000;font-weight:900;padding:14px 28px;border-radius:8px;text-decoration:none;margin:16px 0">
+            REDEFINIR SENHA
+          </a>
+          <p style="color:#666;font-size:12px">Link válido por 2 horas. Se não foi você, ignore este email.</p>
+        </div>
+        """
+        send_email(email, "Redefinição de senha — Moto Tracker", html)
+        app.logger.info(f"[RESET] link gerado para {email}")
     return jsonify({'ok': True, 'message': 'Se o email existir, você receberá o link em breve.'})
 
 
@@ -290,6 +343,7 @@ with app.app_context():
                 "CREATE TABLE IF NOT EXISTS goals (id SERIAL PRIMARY KEY, user_id INTEGER UNIQUE REFERENCES users(id) ON DELETE CASCADE, meta_dia FLOAT DEFAULT 0.0, meta_semana FLOAT DEFAULT 0.0, created_at TIMESTAMP DEFAULT NOW())",
                 "ALTER TABLE users ADD COLUMN IF NOT EXISTS reset_token VARCHAR(128)",
                 "ALTER TABLE users ADD COLUMN IF NOT EXISTS reset_token_expires TIMESTAMP",
+                "CREATE TABLE IF NOT EXISTS maintenance_logs (id SERIAL PRIMARY KEY, user_id INTEGER REFERENCES users(id) ON DELETE CASCADE, part_id INTEGER REFERENCES parts(id) ON DELETE SET NULL, part_name VARCHAR(120) DEFAULT \'\', km_odometro FLOAT DEFAULT 0, km_rodado FLOAT DEFAULT 0, custo FLOAT DEFAULT 0, note VARCHAR(300) DEFAULT \'\', date VARCHAR(10) NOT NULL, created_at TIMESTAMP DEFAULT NOW())",
             ]
             for sql in migrations:
                 try:
