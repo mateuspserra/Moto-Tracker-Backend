@@ -12,7 +12,9 @@ class User(db.Model):
     email         = db.Column(db.String(120), unique=True, nullable=False)
     name          = db.Column(db.String(120), nullable=False, default='')
     password_hash = db.Column(db.String(256))
-    is_admin      = db.Column(db.Boolean, default=False)
+    is_admin             = db.Column(db.Boolean, default=False)
+    reset_token          = db.Column(db.String(128), nullable=True)
+    reset_token_expires  = db.Column(db.DateTime, nullable=True)
     created_at    = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
 
     entries      = db.relationship('Entry',        backref='user', lazy=True, cascade='all, delete-orphan')
