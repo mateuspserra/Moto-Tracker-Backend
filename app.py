@@ -177,9 +177,27 @@ app.register_blueprint(gastos_bp,  url_prefix='/api/gastos')
 app.jwt_required  = jwt_required
 app.current_user  = current_user
 
-# ── Criar tabelas ──────────────────────────────────────────────────────────────
+# ── Criar tabelas e migrar colunas novas automaticamente ──────────────────────
 with app.app_context():
     db.create_all()
+    # Adiciona colunas novas em tabelas existentes (seguro rodar sempre)
+    try:
+        from sqlalchemy import text
+        with db.engine.connect() as conn:
+            migrations = [
+                "ALTER TABLE gastos ADD COLUMN IF NOT EXISTS litros FLOAT DEFAULT 0.0",
+                "ALTER TABLE gastos ADD COLUMN IF NOT EXISTS km_odometro FLOAT DEFAULT 0.0",
+                "ALTER TABLE parts  ADD COLUMN IF NOT EXISTS warn_pct INTEGER DEFAULT 20",
+                "ALTER TABLE parts  ADD COLUMN IF NOT EXISTS km_app_at_troca FLOAT DEFAULT 0.0",
+            ]
+            for sql in migrations:
+                try:
+                    conn.execute(text(sql))
+                except Exception:
+                    pass  # coluna ja existe ou banco nao suporta IF NOT EXISTS
+            conn.commit()
+    except Exception as e:
+        app.logger.warning(f'Auto-migrate warning: {e}')
 
 if __name__ == '__main__':
     app.run(debug=True, host='0.0.0.0', port=int(os.environ.get('PORT', 5000)))
