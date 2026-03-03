@@ -93,6 +93,8 @@ def user_response(user):
 def health():
     return jsonify({'ok': True, 'ts': datetime.now(timezone.utc).isoformat()})
 
+app.add_url_rule('/health', endpoint='health_alias', view_func=health)
+
 @app.route('/api/auth/login', methods=['POST'])
 def login():
     data     = request.get_json() or {}
@@ -261,12 +263,6 @@ def api_summary():
         'dias_rodado': dias_rodado,
         'media_dia':   round(total_mes / dias_rodado, 2) if dias_rodado else 0,
     })
-
-# ── Health check ───────────────────────────────────────────────────────────────
-@app.route('/health')
-def health():
-    return jsonify({'status': 'ok'}), 200
-
 
 # ── /api/me/name ───────────────────────────────────────────────────────────────
 @app.route('/api/me/name', methods=['PUT'])
