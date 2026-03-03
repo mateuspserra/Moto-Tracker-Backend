@@ -265,9 +265,16 @@ def pix_payment_status(payment_id):
     Consultado pelo frontend a cada 5s para detectar confirmacao do Pix.
     Retorna o status atual do pagamento no MP.
     """
-    uid = session.get('user_id')
-    if not uid:
+    auth = request.headers.get('Authorization', '')
+    if not auth.startswith('Bearer '):
         return jsonify({'error': 'Nao autenticado'}), 401
+    import jwt as pyjwt
+    try:
+        secret = os.environ.get('JWT_SECRET_KEY', 'jwt-troque-em-producao')
+        payload = pyjwt.decode(auth.split(' ', 1)[1], secret, algorithms=['HS256'])
+        uid = payload['user_id']
+    except Exception:
+        return jsonify({'error': 'Token invalido'}), 401
 
     if not mp_access_token():
         return jsonify({'status': 'unknown'}), 200
@@ -450,14 +457,21 @@ def _process_payment(payment_id):
 
 # ── API: status da assinatura ──────────────────────────────────────────────────
 
-@subscription_bp.route('/api/subscription/status')
+@subscription_bp.route("/api/subscription/status")
 def subscription_status():
-    uid = session.get('user_id')
-    if not uid:
-        return jsonify({'error': 'Nao autenticado'}), 401
+    auth = request.headers.get("Authorization", "")
+    if not auth.startswith("Bearer "):
+        return jsonify({"error": "Nao autenticado"}), 401
+    import jwt as pyjwt
+    try:
+        secret = os.environ.get("JWT_SECRET_KEY", "jwt-troque-em-producao")
+        payload = pyjwt.decode(auth.split(" ", 1)[1], secret, algorithms=["HS256"])
+        uid = payload["user_id"]
+    except Exception:
+        return jsonify({"error": "Token invalido"}), 401
     user = User.query.get(uid)
     if not user:
-        return jsonify({'error': 'Nao encontrado'}), 404
+        return jsonify({"error": "Nao encontrado"}), 404
     sub = get_or_create_subscription(user)
     return jsonify(sub.to_dict())
 
