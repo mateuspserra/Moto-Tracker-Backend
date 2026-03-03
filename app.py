@@ -9,8 +9,36 @@ from flask_cors import CORS
 from models import db, User
 
 app = Flask(__name__)
-app.secret_key = os.environ.get('SECRET_KEY', 'troque-esta-chave-em-producao')
-CORS(app, resources={r"/api/*": {"origins": "*"}})
+
+# ── Chaves obrigatórias — o servidor não sobe sem elas em produção ─────────────
+_SECRET_KEY = os.environ.get('SECRET_KEY')
+_JWT_SECRET = os.environ.get('JWT_SECRET_KEY')
+
+if not _SECRET_KEY or _SECRET_KEY == 'troque-esta-chave-em-producao':
+    if os.environ.get('FLASK_ENV') == 'production' or os.environ.get('RAILWAY_ENVIRONMENT'):
+        raise RuntimeError(
+            "ERRO CRÍTICO: SECRET_KEY não definida ou usando valor padrão inseguro. "
+            "Defina a variável de ambiente SECRET_KEY no Railway antes de fazer deploy."
+        )
+    _SECRET_KEY = 'dev-only-secret-not-for-production'
+
+if not _JWT_SECRET or _JWT_SECRET == 'jwt-troque-em-producao':
+    if os.environ.get('FLASK_ENV') == 'production' or os.environ.get('RAILWAY_ENVIRONMENT'):
+        raise RuntimeError(
+            "ERRO CRÍTICO: JWT_SECRET_KEY não definida ou usando valor padrão inseguro. "
+            "Defina a variável de ambiente JWT_SECRET_KEY no Railway antes de fazer deploy."
+        )
+    _JWT_SECRET = 'dev-only-jwt-not-for-production'
+
+app.secret_key = _SECRET_KEY
+
+# ── CORS restrito às origens permitidas ───────────────────────────────────────
+_ALLOWED_ORIGINS = [o.strip() for o in os.environ.get('ALLOWED_ORIGINS', '').split(',') if o.strip()]
+if not _ALLOWED_ORIGINS:
+    # Fallback: permite qualquer origem apenas em desenvolvimento local
+    _ALLOWED_ORIGINS = ['*'] if not (os.environ.get('FLASK_ENV') == 'production' or os.environ.get('RAILWAY_ENVIRONMENT')) else []
+
+CORS(app, resources={r"/api/*": {"origins": _ALLOWED_ORIGINS or '*'}})
 
 # ── Proxy fix (Railway) ────────────────────────────────────────────────────────
 from werkzeug.middleware.proxy_fix import ProxyFix
@@ -41,6 +69,30 @@ TRIAL_DAYS  = int(os.environ.get('TRIAL_DAYS', '7'))
 import jwt as pyjwt
 from datetime import datetime, timedelta, timezone
 from functools import wraps
+from collections import defaultdict
+
+# ── Rate limiting simples (em memória) ────────────────────────────────────────
+# Estrutura: { ip: [(timestamp, endpoint), ...] }
+_rate_store: dict = defaultdict(list)
+_RATE_LIMITS = {
+    'login':    (10, 300),   # 10 tentativas por 5 minutos
+    'register': (5,  3600),  # 5 tentativas por hora
+    'forgot':   (5,  3600),  # 5 tentativas por hora
+}
+
+def _check_rate_limit(endpoint: str) -> bool:
+    """Retorna True se a requisição está dentro do limite, False se deve ser bloqueada."""
+    import time
+    ip = request.headers.get('X-Forwarded-For', request.remote_addr or 'unknown').split(',')[0].strip()
+    max_calls, window = _RATE_LIMITS.get(endpoint, (20, 60))
+    now = time.time()
+    key = f"{ip}:{endpoint}"
+    # Remove entradas antigas
+    _rate_store[key] = [t for t in _rate_store[key] if now - t < window]
+    if len(_rate_store[key]) >= max_calls:
+        return False
+    _rate_store[key].append(now)
+    return True
 
 def make_token(user_id: int) -> str:
     payload = {
@@ -48,8 +100,7 @@ def make_token(user_id: int) -> str:
         'exp': datetime.now(timezone.utc) + timedelta(days=30),
         'iat': datetime.now(timezone.utc),
     }
-    secret = os.environ.get('JWT_SECRET_KEY', 'jwt-troque-em-producao')
-    return pyjwt.encode(payload, secret, algorithm='HS256')
+    return pyjwt.encode(payload, _JWT_SECRET, algorithm='HS256')
 
 def jwt_required(f):
     @wraps(f)
@@ -59,8 +110,7 @@ def jwt_required(f):
             return jsonify({'error': 'Token não fornecido'}), 401
         token = auth_header.split(' ', 1)[1]
         try:
-            secret = os.environ.get('JWT_SECRET_KEY', 'jwt-troque-em-producao')
-            payload = pyjwt.decode(token, secret, algorithms=['HS256'])
+            payload = pyjwt.decode(token, _JWT_SECRET, algorithms=['HS256'])
             g.current_user_id = payload['user_id']
         except pyjwt.ExpiredSignatureError:
             return jsonify({'error': 'Token expirado'}), 401
@@ -104,6 +154,8 @@ app.add_url_rule('/health', endpoint='health_alias', view_func=health)
 
 @app.route('/api/auth/login', methods=['POST'])
 def login():
+    if not _check_rate_limit('login'):
+        return jsonify({'error': 'Muitas tentativas. Aguarde alguns minutos e tente novamente.'}), 429
     data     = request.get_json() or {}
     email    = data.get('email', '').strip().lower()
     password = data.get('password', '')
@@ -116,6 +168,8 @@ def login():
 
 @app.route('/api/auth/register', methods=['POST'])
 def register():
+    if not _check_rate_limit('register'):
+        return jsonify({'error': 'Muitas tentativas. Aguarde antes de criar uma nova conta.'}), 429
     data     = request.get_json() or {}
     email    = data.get('email', '').strip().lower()
     name     = data.get('name', '').strip()
@@ -176,6 +230,8 @@ def send_email(to_email, subject, html_body):
 
 @app.route('/api/auth/forgot-password', methods=['POST'])
 def forgot_password():
+    if not _check_rate_limit('forgot'):
+        return jsonify({'error': 'Muitas tentativas. Aguarde antes de solicitar outro link.'}), 429
     data  = request.get_json() or {}
     email = data.get('email', '').strip().lower()
     if not email:
@@ -343,6 +399,10 @@ with app.app_context():
                 "ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS mp_subscription_id VARCHAR(120)",
                 "ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS mp_payer_email VARCHAR(120)",
                 "ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS last_payment_date DATE",
+                # Migração: copia expires_at → expiry_date se expiry_date ainda estiver nulo e expires_at tiver valor
+                "UPDATE subscriptions SET expiry_date = expires_at WHERE expiry_date IS NULL AND expires_at IS NOT NULL",
+                # Remove coluna legada expires_at (PostgreSQL suporta; ignorado se já não existir)
+                "ALTER TABLE subscriptions DROP COLUMN IF EXISTS expires_at",
                 "CREATE TABLE IF NOT EXISTS goals (id SERIAL PRIMARY KEY, user_id INTEGER UNIQUE REFERENCES users(id) ON DELETE CASCADE, meta_dia FLOAT DEFAULT 0.0, meta_semana FLOAT DEFAULT 0.0, created_at TIMESTAMP DEFAULT NOW())",
                 "ALTER TABLE users ADD COLUMN IF NOT EXISTS reset_token VARCHAR(128)",
                 "ALTER TABLE users ADD COLUMN IF NOT EXISTS reset_token_expires TIMESTAMP",
@@ -384,9 +444,31 @@ def expire_subscriptions():
 
 import threading
 def _start_expiry_job():
+    """
+    Job de expiração de planos PRO.
+    - Roda a cada hora verificando assinaturas vencidas.
+    - Reinicia automaticamente após qualquer exceção inesperada.
+    - Registra falhas consecutivas para alerta no log.
+    """
     import time
+    consecutive_failures = 0
+    MAX_CONSECUTIVE_FAILURES = 5
+
     while True:
-        expire_subscriptions()
+        try:
+            expire_subscriptions()
+            consecutive_failures = 0          # reset ao ter sucesso
+        except Exception as e:
+            consecutive_failures += 1
+            with app.app_context():
+                app.logger.error(
+                    f'[EXPIRY_JOB] Falha inesperada (tentativa {consecutive_failures}): {e}'
+                )
+                if consecutive_failures >= MAX_CONSECUTIVE_FAILURES:
+                    app.logger.critical(
+                        f'[EXPIRY_JOB] {consecutive_failures} falhas consecutivas! '
+                        'Verifique a conexão com o banco de dados.'
+                    )
         time.sleep(3600)  # a cada 1 hora
 
 _expiry_thread = threading.Thread(target=_start_expiry_job, daemon=True)

@@ -114,8 +114,7 @@ class Subscription(db.Model):
     user_id             = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False, unique=True)
     plan                = db.Column(db.String(30), default='free')
     status              = db.Column(db.String(30), default='free')
-    expires_at          = db.Column(db.DateTime, nullable=True)
-    # Alias usado pelo subscription.py (mapeia para expires_at)
+    # Campo único de expiração — subscription.py e expire_subscriptions() usam este campo
     expiry_date         = db.Column(db.DateTime, nullable=True)
     mp_subscription_id  = db.Column(db.String(120), nullable=True)
     mp_payer_email      = db.Column(db.String(120), nullable=True)
@@ -123,11 +122,10 @@ class Subscription(db.Model):
     created_at          = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
 
     def to_dict(self):
-        exp = self.expiry_date or self.expires_at
         return {
             'plan':       self.plan,
             'status':     self.status,
-            'expires_at': exp.isoformat() if exp else None,
+            'expires_at': self.expiry_date.isoformat() if self.expiry_date else None,
         }
 
 class Goal(db.Model):
