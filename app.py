@@ -32,12 +32,17 @@ if not _JWT_SECRET or _JWT_SECRET == 'jwt-troque-em-producao':
 
 app.secret_key = _SECRET_KEY
 
-# ── CORS restrito às origens permitidas ───────────────────────────────────────
-_ALLOWED_ORIGINS = [o.strip() for o in os.environ.get('ALLOWED_ORIGINS', '').split(',') if o.strip()]
-if not _ALLOWED_ORIGINS:
-    _ALLOWED_ORIGINS = ['*'] if not (os.environ.get('FLASK_ENV') == 'production' or os.environ.get('RAILWAY_ENVIRONMENT')) else []
+# ── CORS restrito à URL do Railway em produção ───────────────────────────────
+_APP_URL      = os.environ.get('APP_URL', 'http://localhost:5000').rstrip('/')
+_EXTRA_ORIGINS = [o.strip() for o in os.environ.get('ALLOWED_ORIGINS', '').split(',') if o.strip()]
+_IS_PROD      = bool(os.environ.get('RAILWAY_ENVIRONMENT'))
 
-CORS(app, resources={r"/api/*": {"origins": _ALLOWED_ORIGINS or '*'}})
+if _IS_PROD:
+    _ALLOWED_ORIGINS = [_APP_URL] + _EXTRA_ORIGINS
+else:
+    _ALLOWED_ORIGINS = ['*']
+
+CORS(app, resources={r"/api/*": {"origins": _ALLOWED_ORIGINS}})
 
 # ── Proxy fix (Railway) ────────────────────────────────────────────────────────
 from werkzeug.middleware.proxy_fix import ProxyFix
@@ -67,10 +72,8 @@ TRIAL_DAYS  = int(os.environ.get('TRIAL_DAYS', '7'))
 import jwt as pyjwt
 from datetime import datetime, timedelta, timezone
 from functools import wraps
-from collections import defaultdict
 
-# ── Rate limiting simples (em memória) ────────────────────────────────────────
-_rate_store: dict = defaultdict(list)
+# ── Rate limiting persistente no banco (sobrevive a restarts) ────────────────
 _RATE_LIMITS = {
     'login':    (10, 300),   # 10 tentativas por 5 minutos
     'register': (5,  3600),  # 5 tentativas por hora
@@ -79,20 +82,37 @@ _RATE_LIMITS = {
 
 def _check_rate_limit(endpoint: str) -> bool:
     import time
+    from sqlalchemy import text
     ip = request.headers.get('X-Forwarded-For', request.remote_addr or 'unknown').split(',')[0].strip()
     max_calls, window = _RATE_LIMITS.get(endpoint, (20, 60))
     now = time.time()
     key = f"{ip}:{endpoint}"
-    _rate_store[key] = [t for t in _rate_store[key] if now - t < window]
-    if len(_rate_store[key]) >= max_calls:
-        return False
-    _rate_store[key].append(now)
-    return True
+    try:
+        with db.engine.connect() as conn:
+            # Remove entradas expiradas
+            conn.execute(text(
+                "DELETE FROM rate_limits WHERE key = :k AND ts < :exp"
+            ), {"k": key, "exp": now - window})
+            # Conta tentativas no período
+            count = conn.execute(text(
+                "SELECT COUNT(*) FROM rate_limits WHERE key = :k"
+            ), {"k": key}).scalar()
+            if count >= max_calls:
+                conn.commit()
+                return False
+            # Registra nova tentativa
+            conn.execute(text(
+                "INSERT INTO rate_limits (key, ts) VALUES (:k, :t)"
+            ), {"k": key, "t": now})
+            conn.commit()
+            return True
+    except Exception:
+        return True  # falha aberta — não bloqueia em caso de erro no banco
 
 def make_token(user_id: int) -> str:
     payload = {
         'user_id': user_id,
-        'exp': datetime.now(timezone.utc) + timedelta(days=30),
+        'exp': datetime.now(timezone.utc) + timedelta(days=7),
         'iat': datetime.now(timezone.utc),
     }
     return pyjwt.encode(payload, _JWT_SECRET, algorithm='HS256')
@@ -387,6 +407,17 @@ def update_password():
     return jsonify({'ok': True})
 
 
+
+# ── /api/auth/refresh ──────────────────────────────────────────────────────────
+@app.route('/api/auth/refresh', methods=['POST'])
+@jwt_required
+def refresh_token():
+    """Renova o token JWT — chamado silenciosamente pelo app quando expira em < 2 dias."""
+    user = current_user()
+    if not user:
+        return jsonify({'error': 'Usuário não encontrado'}), 404
+    return jsonify({'token': make_token(user.id)})
+
 # ── Blueprints ─────────────────────────────────────────────────────────────────
 from routes.entries import entries_bp
 from routes.parts   import parts_bp
@@ -414,22 +445,32 @@ with app.app_context():
         from sqlalchemy import text
         with db.engine.connect() as conn:
             migrations = [
+                # v1.0 — colunas de abastecimento (litros + odômetro)
                 "ALTER TABLE gastos        ADD COLUMN IF NOT EXISTS litros FLOAT DEFAULT 0.0",
                 "ALTER TABLE gastos        ADD COLUMN IF NOT EXISTS km_odometro FLOAT DEFAULT 0.0",
+                # v1.0 — aviso percentual e km acumulado de peças
                 "ALTER TABLE parts         ADD COLUMN IF NOT EXISTS warn_pct INTEGER DEFAULT 20",
                 "ALTER TABLE parts         ADD COLUMN IF NOT EXISTS km_app_at_troca FLOAT DEFAULT 0.0",
+                # v1.1 — reestruturação de assinaturas (expiry_date substitui expires_at)
                 "ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS expiry_date TIMESTAMP",
                 "ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS mp_subscription_id VARCHAR(120)",
                 "ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS mp_payer_email VARCHAR(120)",
                 "ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS last_payment_date DATE",
                 "UPDATE subscriptions SET expiry_date = expires_at WHERE expiry_date IS NULL AND expires_at IS NOT NULL",
                 "ALTER TABLE subscriptions DROP COLUMN IF EXISTS expires_at",
+                # v1.1 — tabela de metas diária/semanal
                 "CREATE TABLE IF NOT EXISTS goals (id SERIAL PRIMARY KEY, user_id INTEGER UNIQUE REFERENCES users(id) ON DELETE CASCADE, meta_dia FLOAT DEFAULT 0.0, meta_semana FLOAT DEFAULT 0.0, created_at TIMESTAMP DEFAULT NOW())",
+                # v1.2 — recuperação de senha por email
                 "ALTER TABLE users ADD COLUMN IF NOT EXISTS reset_token VARCHAR(128)",
                 "ALTER TABLE users ADD COLUMN IF NOT EXISTS reset_token_expires TIMESTAMP",
+                # v1.2 — índice único case-insensitive para nome de usuário
                 "CREATE UNIQUE INDEX IF NOT EXISTS uq_users_name_lower ON users (LOWER(name))",
+                # v1.3 — controle de trial por device_id
                 "CREATE TABLE IF NOT EXISTS device_trials (id SERIAL PRIMARY KEY, device_id VARCHAR(200) UNIQUE NOT NULL, user_id INTEGER REFERENCES users(id) ON DELETE CASCADE, used_at TIMESTAMP DEFAULT NOW())",
                 "CREATE INDEX IF NOT EXISTS idx_device_trials_device_id ON device_trials (device_id)",
+                # v1.3 — rate limiting persistente (sobrevive a restarts do Railway)
+                "CREATE TABLE IF NOT EXISTS rate_limits (id SERIAL PRIMARY KEY, key VARCHAR(200) NOT NULL, ts DOUBLE PRECISION NOT NULL)",
+                "CREATE INDEX IF NOT EXISTS idx_rate_limits_key ON rate_limits (key)",
                 "CREATE TABLE IF NOT EXISTS maintenance_logs (id SERIAL PRIMARY KEY, user_id INTEGER REFERENCES users(id) ON DELETE CASCADE, part_id INTEGER REFERENCES parts(id) ON DELETE SET NULL, part_name VARCHAR(120) DEFAULT \\'\\', km_odometro FLOAT DEFAULT 0, km_rodado FLOAT DEFAULT 0, custo FLOAT DEFAULT 0, note VARCHAR(300) DEFAULT \\'\\', date VARCHAR(10) NOT NULL, created_at TIMESTAMP DEFAULT NOW())",
             ]
             for sql in migrations:
@@ -492,22 +533,4 @@ _expiry_thread.start()
 if __name__ == '__main__':
     app.run(debug=True, host='0.0.0.0', port=int(os.environ.get('PORT', 5000)))
 
-
-# ── Migração manual (só admin) ─────────────────────────────────────────────────
-@app.route('/api/admin/migrate', methods=['POST'])
-@jwt_required
-def run_migration():
-    user = current_user()
-    if not user or not user.is_admin:
-        return jsonify({'error': 'Acesso negado'}), 403
-    try:
-        with db.engine.connect() as conn:
-            from sqlalchemy import text
-            conn.execute(text("ALTER TABLE gastos ADD COLUMN IF NOT EXISTS litros FLOAT DEFAULT 0.0"))
-            conn.execute(text("ALTER TABLE gastos ADD COLUMN IF NOT EXISTS km_odometro FLOAT DEFAULT 0.0"))
-            conn.execute(text("ALTER TABLE parts  ADD COLUMN IF NOT EXISTS warn_pct INTEGER DEFAULT 20"))
-            conn.execute(text("ALTER TABLE parts  ADD COLUMN IF NOT EXISTS km_app_at_troca FLOAT DEFAULT 0.0"))
-            conn.commit()
-        return jsonify({'ok': True, 'msg': 'Migração concluída com sucesso!'})
-    except Exception as e:
-        return jsonify({'error': str(e)}), 500
+# Rota /api/admin/migrate removida — migrations rodam automaticamente no startup
