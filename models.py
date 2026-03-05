@@ -29,12 +29,18 @@ class User(db.Model):
     def check_password(self, password):
         return check_password_hash(self.password_hash, password)
 
+    @property
+    def public_id(self):
+        """ID legível para painel admin e suporte. Ex: MT-00142"""
+        return f'MT-{self.id:05d}'
+
     def to_dict(self):
         return {
-            'id':       self.id,
-            'email':    self.email,
-            'name':     self.name,
-            'is_admin': self.is_admin,
+            'id':        self.id,
+            'public_id': self.public_id,
+            'email':     self.email,
+            'name':      self.name,
+            'is_admin':  self.is_admin,
         }
 
 
