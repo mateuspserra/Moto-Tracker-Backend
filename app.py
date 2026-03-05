@@ -205,10 +205,6 @@ def register():
     if User.query.filter_by(email=email).first():
         return jsonify({'error': 'Este email já está cadastrado. Faça login ou recupere sua senha.'}), 409
 
-    # Nome único
-    if name and User.query.filter(db.func.lower(User.name) == name.lower()).first():
-        return jsonify({'error': 'Este nome de usuário já está em uso. Escolha outro nome.'}), 409
-
     is_admin = bool(ADMIN_EMAIL and email == ADMIN_EMAIL)
     user = User(email=email, name=name, is_admin=is_admin)
     user.set_password(password)
@@ -463,8 +459,8 @@ with app.app_context():
                 # v1.2 — recuperação de senha por email
                 "ALTER TABLE users ADD COLUMN IF NOT EXISTS reset_token VARCHAR(128)",
                 "ALTER TABLE users ADD COLUMN IF NOT EXISTS reset_token_expires TIMESTAMP",
-                # v1.2 — índice único case-insensitive para nome de usuário
-                "CREATE UNIQUE INDEX IF NOT EXISTS uq_users_name_lower ON users (LOWER(name))",
+                # v1.4 — remover índice único de nome (nomes duplicados permitidos)
+                "DROP INDEX IF EXISTS uq_users_name_lower",
                 # v1.3 — controle de trial por device_id
                 "CREATE TABLE IF NOT EXISTS device_trials (id SERIAL PRIMARY KEY, device_id VARCHAR(200) UNIQUE NOT NULL, user_id INTEGER REFERENCES users(id) ON DELETE CASCADE, used_at TIMESTAMP DEFAULT NOW())",
                 "CREATE INDEX IF NOT EXISTS idx_device_trials_device_id ON device_trials (device_id)",
