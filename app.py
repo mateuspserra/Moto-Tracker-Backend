@@ -158,10 +158,11 @@ def user_response(user):
     return {
         'token': make_token(user.id),
         'user': {
-            'id':       user.id,
-            'email':    user.email,
-            'name':     user.name,
-            'is_admin': user.is_admin,
+            'id':        user.id,
+            'public_id': user.public_id,
+            'email':     user.email,
+            'name':      user.name,
+            'is_admin':  user.is_admin,
         },
         'subscription': sub.to_dict(),
     }
