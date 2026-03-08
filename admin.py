@@ -150,8 +150,11 @@ def admin_list_users():
     plan_f   = request.args.get('plan', '')
 
     query = User.query.outerjoin(Subscription)
+    mp_id_f  = request.args.get('mp_id', '').strip()
     if search:
         query = query.filter(db.or_(User.email.ilike(f'%{search}%'), User.name.ilike(f'%{search}%')))
+    if mp_id_f:
+        query = query.filter(Subscription.mp_subscription_id.ilike(f'%{mp_id_f}%'))
     if status_f:
         query = query.filter(Subscription.status == status_f)
     if plan_f:
