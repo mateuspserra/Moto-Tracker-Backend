@@ -15,6 +15,7 @@ class User(db.Model):
     is_admin             = db.Column(db.Boolean, default=False)
     reset_token          = db.Column(db.String(128), nullable=True)
     reset_token_expires  = db.Column(db.DateTime, nullable=True)
+    push_token           = db.Column(db.String(200), nullable=True)
     created_at    = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
 
     entries      = db.relationship('Entry',        backref='user', lazy=True, cascade='all, delete-orphan')
@@ -187,3 +188,39 @@ class DeviceTrial(db.Model):
     device_id  = db.Column(db.String(200), unique=True, nullable=False, index=True)
     user_id    = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
     used_at    = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
+
+
+class AdminLog(db.Model):
+    """Registra cada ação feita por um admin no painel."""
+    __tablename__ = 'admin_logs'
+
+    id         = db.Column(db.Integer, primary_key=True)
+    admin_id   = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
+    action     = db.Column(db.String(60), nullable=False)   # 'ban','unban','activate_pro','revoke','delete','maintenance_on','maintenance_off','push_sent','impersonate'
+    target_id  = db.Column(db.Integer, nullable=True)       # user_id alvo (se aplicável)
+    detail     = db.Column(db.String(400), default='')      # detalhes legíveis
+    ip         = db.Column(db.String(60), default='')
+    created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
+
+    def to_dict(self):
+        return {
+            'id':         self.id,
+            'admin_id':   self.admin_id,
+            'action':     self.action,
+            'target_id':  self.target_id,
+            'detail':     self.detail,
+            'ip':         self.ip,
+            'created_at': self.created_at.isoformat() if self.created_at else None,
+        }
+
+
+class AppConfig(db.Model):
+    """Configurações do app editáveis pelo painel (chave-valor)."""
+    __tablename__ = 'app_config'
+
+    key        = db.Column(db.String(80), primary_key=True)
+    value      = db.Column(db.Text, default='')
+    updated_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+
+    def to_dict(self):
+        return {'key': self.key, 'value': self.value}

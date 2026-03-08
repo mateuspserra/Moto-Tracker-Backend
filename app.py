@@ -420,11 +420,13 @@ from routes.entries import entries_bp
 from routes.parts   import parts_bp
 from routes.gastos  import gastos_bp
 from routes.goals   import goals_bp
+from routes.admin   import admin_bp
 
 app.register_blueprint(entries_bp, url_prefix='/api/entries')
 app.register_blueprint(parts_bp,   url_prefix='/api/parts')
 app.register_blueprint(gastos_bp,  url_prefix='/api/gastos')
-app.register_blueprint(goals_bp,        url_prefix='/api/goals')
+app.register_blueprint(goals_bp,   url_prefix='/api/goals')
+app.register_blueprint(admin_bp)
 
 try:
     from routes.subscription import subscription_bp
@@ -468,7 +470,29 @@ with app.app_context():
                 # v1.3 — rate limiting persistente (sobrevive a restarts do Railway)
                 "CREATE TABLE IF NOT EXISTS rate_limits (id SERIAL PRIMARY KEY, key VARCHAR(200) NOT NULL, ts DOUBLE PRECISION NOT NULL)",
                 "CREATE INDEX IF NOT EXISTS idx_rate_limits_key ON rate_limits (key)",
-                "CREATE TABLE IF NOT EXISTS maintenance_logs (id SERIAL PRIMARY KEY, user_id INTEGER REFERENCES users(id) ON DELETE CASCADE, part_id INTEGER REFERENCES parts(id) ON DELETE SET NULL, part_name VARCHAR(120) DEFAULT \\'\\', km_odometro FLOAT DEFAULT 0, km_rodado FLOAT DEFAULT 0, custo FLOAT DEFAULT 0, note VARCHAR(300) DEFAULT \\'\\', date VARCHAR(10) NOT NULL, created_at TIMESTAMP DEFAULT NOW())",
+                # v2.0 — push token, admin logs, app config
+                "ALTER TABLE users ADD COLUMN IF NOT EXISTS push_token VARCHAR(200)",
+                """CREATE TABLE IF NOT EXISTS admin_logs (
+                    id SERIAL PRIMARY KEY,
+                    admin_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+                    action VARCHAR(60) NOT NULL,
+                    target_id INTEGER,
+                    detail VARCHAR(400) DEFAULT '',
+                    ip VARCHAR(60) DEFAULT '',
+                    created_at TIMESTAMP DEFAULT NOW()
+                )""",
+                "CREATE INDEX IF NOT EXISTS idx_admin_logs_created ON admin_logs (created_at DESC)",
+                "CREATE INDEX IF NOT EXISTS idx_admin_logs_action ON admin_logs (action)",
+                """CREATE TABLE IF NOT EXISTS app_config (
+                    key VARCHAR(80) PRIMARY KEY,
+                    value TEXT DEFAULT '',
+                    updated_at TIMESTAMP DEFAULT NOW()
+                )""",
+                "INSERT INTO app_config (key, value) VALUES ('maintenance_mode', 'false') ON CONFLICT (key) DO NOTHING",
+                "INSERT INTO app_config (key, value) VALUES ('maintenance_msg', 'App em manutenção. Voltamos em breve! 🔧') ON CONFLICT (key) DO NOTHING",
+                "INSERT INTO app_config (key, value) VALUES ('maintenance_eta', '') ON CONFLICT (key) DO NOTHING",
+                "INSERT INTO app_config (key, value) VALUES ('app_version', '1.0.0') ON CONFLICT (key) DO NOTHING",
+                "INSERT INTO app_config (key, value) VALUES ('min_version', '1.0.0') ON CONFLICT (key) DO NOTHING",
             ]
             for sql in migrations:
                 try:
