@@ -150,8 +150,11 @@ def admin_list_users():
     plan_f   = request.args.get('plan', '')
 
     query = User.query.outerjoin(Subscription)
+    mp_id_f  = request.args.get('mp_id', '').strip()
     if search:
         query = query.filter(db.or_(User.email.ilike(f'%{search}%'), User.name.ilike(f'%{search}%')))
+    if mp_id_f:
+        query = query.filter(Subscription.mp_subscription_id.ilike(f'%{mp_id_f}%'))
     if status_f:
         query = query.filter(Subscription.status == status_f)
     if plan_f:
@@ -542,3 +545,90 @@ def admin_device_trials():
             'used_at':   d.used_at.isoformat() if d.used_at else None,
         } for d in recent]
     })
+
+
+# ── Deploy via GitHub Actions ─────────────────────────────────────────────────
+
+@admin_bp.route('/api/admin/deploy', methods=['POST'])
+def admin_deploy():
+    admin, err = _require_admin()
+    if err: return err
+
+    data    = request.get_json() or {}
+    message = data.get('message', 'Atualização via painel admin').strip()
+    branch  = data.get('branch', 'production').strip()
+
+    github_token = os.environ.get('GITHUB_ACTIONS_TOKEN', '')
+    github_repo  = os.environ.get('GITHUB_REPO', 'mateuspserra/frontend')
+
+    if not github_token:
+        return jsonify({'error': 'GITHUB_ACTIONS_TOKEN não configurado no Railway.'}), 500
+
+    try:
+        payload = json.dumps({
+            'ref': 'main',
+            'inputs': {
+                'message': message,
+                'branch':  branch,
+            }
+        }).encode()
+
+        req = urllib.request.Request(
+            f'https://api.github.com/repos/{github_repo}/actions/workflows/eas-update.yml/dispatches',
+            data=payload,
+            headers={
+                'Authorization': f'Bearer {github_token}',
+                'Accept':        'application/vnd.github+json',
+                'Content-Type':  'application/json',
+                'X-GitHub-Api-Version': '2022-11-28',
+            },
+            method='POST'
+        )
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            status = resp.status
+
+        _log(admin, 'deploy', detail=f'Deploy disparado: "{message}" → branch={branch}')
+        return jsonify({'ok': True, 'message': message, 'branch': branch, 'github_status': status})
+
+    except urllib.error.HTTPError as e:
+        body = e.read().decode()
+        return jsonify({'error': f'GitHub API erro {e.code}: {body}'}), 500
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+
+@admin_bp.route('/api/admin/deploy/status')
+def admin_deploy_status():
+    _, err = _require_admin()
+    if err: return err
+
+    github_token = os.environ.get('GITHUB_ACTIONS_TOKEN', '')
+    github_repo  = os.environ.get('GITHUB_REPO', 'mateuspserra/frontend')
+
+    if not github_token:
+        return jsonify({'error': 'GITHUB_ACTIONS_TOKEN não configurado.'}), 500
+
+    try:
+        req = urllib.request.Request(
+            f'https://api.github.com/repos/{github_repo}/actions/workflows/eas-update.yml/runs?per_page=5',
+            headers={
+                'Authorization': f'Bearer {github_token}',
+                'Accept': 'application/vnd.github+json',
+                'X-GitHub-Api-Version': '2022-11-28',
+            }
+        )
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            result = json.loads(resp.read())
+
+        runs = [{
+            'id':         r['id'],
+            'status':     r['status'],
+            'conclusion': r['conclusion'],
+            'message':    r['display_title'],
+            'created_at': r['created_at'],
+            'url':        r['html_url'],
+        } for r in result.get('workflow_runs', [])]
+
+        return jsonify({'ok': True, 'runs': runs})
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
