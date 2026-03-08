@@ -1,574 +1,634 @@
 """
-app.py — Moto Tracker API (backend para app Android)
-Autenticação via JWT. Sem sessão web, sem templates.
+routes/admin.py — Super Admin API completa
+Todas as rotas exigem is_admin=True no JWT.
+Features: stats, users, subscriptions, ban, delete, push, config, logs, impersonate, maintenance
 """
 
 import os
-from flask import Flask, jsonify, request, g
-from flask_cors import CORS
-from models import db, User
-
-app = Flask(__name__)
-
-# ── Chaves obrigatórias — o servidor não sobe sem elas em produção ─────────────
-_SECRET_KEY = os.environ.get('SECRET_KEY')
-_JWT_SECRET = os.environ.get('JWT_SECRET_KEY')
-
-if not _SECRET_KEY or _SECRET_KEY == 'troque-esta-chave-em-producao':
-    if os.environ.get('FLASK_ENV') == 'production' or os.environ.get('RAILWAY_ENVIRONMENT'):
-        raise RuntimeError(
-            "ERRO CRÍTICO: SECRET_KEY não definida ou usando valor padrão inseguro. "
-            "Defina a variável de ambiente SECRET_KEY no Railway antes de fazer deploy."
-        )
-    _SECRET_KEY = 'dev-only-secret-not-for-production'
-
-if not _JWT_SECRET or _JWT_SECRET == 'jwt-troque-em-producao':
-    if os.environ.get('FLASK_ENV') == 'production' or os.environ.get('RAILWAY_ENVIRONMENT'):
-        raise RuntimeError(
-            "ERRO CRÍTICO: JWT_SECRET_KEY não definida ou usando valor padrão inseguro. "
-            "Defina a variável de ambiente JWT_SECRET_KEY no Railway antes de fazer deploy."
-        )
-    _JWT_SECRET = 'dev-only-jwt-not-for-production'
-
-app.secret_key = _SECRET_KEY
-
-# ── CORS ─────────────────────────────────────────────────────────────────────
-CORS(app, resources={r"/api/*": {"origins": "*"}})
-
-# ── Proxy fix (Railway) ────────────────────────────────────────────────────────
-from werkzeug.middleware.proxy_fix import ProxyFix
-app.wsgi_app = ProxyFix(app.wsgi_app, x_proto=1, x_host=1)
-
-# ── Banco de dados ─────────────────────────────────────────────────────────────
-DATABASE_URL = os.environ.get('DATABASE_URL', 'sqlite:///dev.db')
-try:
-    import psycopg  # noqa (psycopg3)
-    _pg_driver = 'postgresql+psycopg'
-except ImportError:
-    _pg_driver = 'postgresql+psycopg2'
-
-if DATABASE_URL.startswith('postgres://'):
-    DATABASE_URL = DATABASE_URL.replace('postgres://', f'{_pg_driver}://', 1)
-elif DATABASE_URL.startswith('postgresql://'):
-    DATABASE_URL = DATABASE_URL.replace('postgresql://', f'{_pg_driver}://', 1)
-
-app.config['SQLALCHEMY_DATABASE_URI'] = DATABASE_URL
-app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
-db.init_app(app)
-
-ADMIN_EMAIL = os.environ.get('ADMIN_EMAIL', '').strip().lower()
-TRIAL_DAYS  = int(os.environ.get('TRIAL_DAYS', '7'))
-
-# ── JWT helpers ────────────────────────────────────────────────────────────────
+import json
+import urllib.request
+from datetime import datetime, timezone, date, timedelta
+from flask import Blueprint, jsonify, request, current_app
+from models import db, User, Subscription, Entry, Gasto, DeviceTrial, AdminLog, AppConfig
 import jwt as pyjwt
-from datetime import datetime, timedelta, timezone
-from functools import wraps
 
-# ── Rate limiting persistente no banco (sobrevive a restarts) ────────────────
-_RATE_LIMITS = {
-    'login':    (10, 300),   # 10 tentativas por 5 minutos
-    'register': (5,  3600),  # 5 tentativas por hora
-    'forgot':   (5,  3600),  # 5 tentativas por hora
-}
+admin_bp = Blueprint('admin', __name__)
 
-def _check_rate_limit(endpoint: str) -> bool:
-    import time
-    from sqlalchemy import text
-    ip = request.headers.get('X-Forwarded-For', request.remote_addr or 'unknown').split(',')[0].strip()
-    max_calls, window = _RATE_LIMITS.get(endpoint, (20, 60))
-    now = time.time()
-    key = f"{ip}:{endpoint}"
+# ── Auth helper ────────────────────────────────────────────────────────────────
+
+def _require_admin():
+    auth = request.headers.get('Authorization', '')
+    if not auth.startswith('Bearer '):
+        return None, (jsonify({'error': 'Não autenticado'}), 401)
     try:
-        with db.engine.connect() as conn:
-            # Remove entradas expiradas
-            conn.execute(text(
-                "DELETE FROM rate_limits WHERE key = :k AND ts < :exp"
-            ), {"k": key, "exp": now - window})
-            # Conta tentativas no período
-            count = conn.execute(text(
-                "SELECT COUNT(*) FROM rate_limits WHERE key = :k"
-            ), {"k": key}).scalar()
-            if count >= max_calls:
-                conn.commit()
-                return False
-            # Registra nova tentativa
-            conn.execute(text(
-                "INSERT INTO rate_limits (key, ts) VALUES (:k, :t)"
-            ), {"k": key, "t": now})
-            conn.commit()
-            return True
+        secret  = os.environ.get('JWT_SECRET_KEY', 'dev-only-jwt-not-for-production')
+        payload = pyjwt.decode(auth.split(' ', 1)[1], secret, algorithms=['HS256'])
+        uid     = payload['user_id']
+    except pyjwt.ExpiredSignatureError:
+        return None, (jsonify({'error': 'Token expirado'}), 401)
     except Exception:
-        return True  # falha aberta — não bloqueia em caso de erro no banco
-
-def make_token(user_id: int) -> str:
-    payload = {
-        'user_id': user_id,
-        'exp': datetime.now(timezone.utc) + timedelta(days=7),
-        'iat': datetime.now(timezone.utc),
-    }
-    return pyjwt.encode(payload, _JWT_SECRET, algorithm='HS256')
-
-def jwt_required(f):
-    @wraps(f)
-    def decorated(*args, **kwargs):
-        auth_header = request.headers.get('Authorization', '')
-        if not auth_header.startswith('Bearer '):
-            return jsonify({'error': 'Token não fornecido'}), 401
-        token = auth_header.split(' ', 1)[1]
-        try:
-            payload = pyjwt.decode(token, _JWT_SECRET, algorithms=['HS256'])
-            g.current_user_id = payload['user_id']
-        except pyjwt.ExpiredSignatureError:
-            return jsonify({'error': 'Token expirado'}), 401
-        except pyjwt.InvalidTokenError:
-            return jsonify({'error': 'Token inválido'}), 401
-        return f(*args, **kwargs)
-    return decorated
-
-def current_user():
-    uid = getattr(g, 'current_user_id', None)
-    if uid:
-        return User.query.get(uid)
-    return None
-
-def user_response(user):
-    from models import Subscription
-    sub = user.subscription
-    if not sub:
-        if user.is_admin:
-            sub = Subscription(user_id=user.id, plan='pro', status='lifetime', expiry_date=None)
-        else:
-            sub = Subscription(user_id=user.id, plan='free', status='free')
-        db.session.add(sub)
-        db.session.commit()
-    elif user.is_admin and sub.status != 'lifetime':
-        sub.plan        = 'pro'
-        sub.status      = 'lifetime'
-        sub.expiry_date = None
-        db.session.commit()
-    return {
-        'token': make_token(user.id),
-        'user': {
-            'id':        user.id,
-            'public_id': user.public_id,
-            'email':     user.email,
-            'name':      user.name,
-            'is_admin':  user.is_admin,
-        },
-        'subscription': sub.to_dict(),
-    }
-
-# ── Auth endpoints ─────────────────────────────────────────────────────────────
-
-
-@app.route('/api/migrate-v2')
-def migrate_v2():
-    results = []
-    try:
-        from sqlalchemy import text
-        with db.engine.connect() as conn:
-            sqls = [
-                "ALTER TABLE users ADD COLUMN IF NOT EXISTS push_token VARCHAR(200)",
-                "CREATE TABLE IF NOT EXISTS admin_logs (id SERIAL PRIMARY KEY, admin_id INTEGER REFERENCES users(id) ON DELETE SET NULL, action VARCHAR(60) NOT NULL, target_id INTEGER, detail VARCHAR(400) DEFAULT \'\', ip VARCHAR(60) DEFAULT \'\', created_at TIMESTAMP DEFAULT NOW())",
-                "CREATE TABLE IF NOT EXISTS app_config (key VARCHAR(80) PRIMARY KEY, value TEXT DEFAULT \'\', updated_at TIMESTAMP DEFAULT NOW())",
-                "INSERT INTO app_config (key,value) VALUES (\'maintenance_mode\',\'false\') ON CONFLICT (key) DO NOTHING",
-                "INSERT INTO app_config (key,value) VALUES (\'app_version\',\'1.0.0\') ON CONFLICT (key) DO NOTHING",
-                "INSERT INTO app_config (key,value) VALUES (\'min_version\',\'1.0.0\') ON CONFLICT (key) DO NOTHING",
-            ]
-            for sql in sqls:
-                try:
-                    conn.execute(text(sql))
-                    results.append({'sql': sql[:50], 'ok': True})
-                except Exception as e:
-                    results.append({'sql': sql[:50], 'ok': False, 'err': str(e)})
-            conn.commit()
-        return jsonify({'ok': True, 'results': results})
-    except Exception as e:
-        return jsonify({'ok': False, 'error': str(e)}), 500
-
-@app.route('/api/health')
-def health():
-    return jsonify({'ok': True, 'ts': datetime.now(timezone.utc).isoformat()})
-
-app.add_url_rule('/health', endpoint='health_alias', view_func=health)
-
-@app.route('/api/auth/login', methods=['POST'])
-def login():
-    if not _check_rate_limit('login'):
-        return jsonify({'error': 'Muitas tentativas. Aguarde alguns minutos e tente novamente.'}), 429
-    data     = request.get_json() or {}
-    email    = data.get('email', '').strip().lower()
-    password = data.get('password', '')
-    if not email or not password:
-        return jsonify({'error': 'Email e senha são obrigatórios'}), 400
-    user = User.query.filter_by(email=email).first()
-    if not user or not user.password_hash or not user.check_password(password):
-        return jsonify({'error': 'Email ou senha incorretos'}), 401
-    return jsonify(user_response(user))
-
-@app.route('/api/auth/register', methods=['POST'])
-def register():
-    if not _check_rate_limit('register'):
-        return jsonify({'error': 'Muitas tentativas. Aguarde antes de criar uma nova conta.'}), 429
-    data      = request.get_json() or {}
-    email     = data.get('email', '').strip().lower()
-    name      = data.get('name', '').strip()
-    password  = data.get('password', '')
-    device_id = data.get('device_id', '').strip()
-
-    if not email or not password or len(password) < 6:
-        return jsonify({'error': 'Preencha todos os campos (senha mínimo 6 caracteres)'}), 400
-
-    # Email único
-    if User.query.filter_by(email=email).first():
-        return jsonify({'error': 'Este email já está cadastrado. Faça login ou recupere sua senha.'}), 409
-
-    is_admin = bool(ADMIN_EMAIL and email == ADMIN_EMAIL)
-    user = User(email=email, name=name, is_admin=is_admin)
-    user.set_password(password)
-    db.session.add(user)
-    db.session.flush()  # pega o user.id sem commit
-
-    from models import Subscription, DeviceTrial
-    from datetime import datetime, timezone, timedelta
-
-    if is_admin:
-        sub = Subscription(user_id=user.id, plan='pro', status='lifetime', expiry_date=None)
-    else:
-        device_already_used = bool(device_id and DeviceTrial.query.filter_by(device_id=device_id).first())
-
-        if device_already_used:
-            sub = Subscription(user_id=user.id, plan='free', status='free')
-        else:
-            trial_end = datetime.now(timezone.utc) + timedelta(days=TRIAL_DAYS)
-            sub = Subscription(
-                user_id=user.id,
-                plan='pro',
-                status='trial',
-                expiry_date=trial_end,
-            )
-            if device_id:
-                device_trial = DeviceTrial(device_id=device_id, user_id=user.id)
-                db.session.add(device_trial)
-
-    db.session.add(sub)
-    db.session.commit()
-    return jsonify(user_response(user)), 201
-
-
-# ── Envio de email via Resend ──────────────────────────────────────────────────
-def send_email(to_email, subject, html_body):
-    api_key  = os.environ.get('RESEND_API_KEY', '')
-    from_addr = os.environ.get('EMAIL_FROM', 'noreply@mototracker.app')
-    if not api_key:
-        app.logger.warning(f'[EMAIL] RESEND_API_KEY ausente. Para: {to_email} | {subject}')
-        return False
-    try:
-        import urllib.request, json as _json
-        payload = _json.dumps({
-            'from':    from_addr,
-            'to':      [to_email],
-            'subject': subject,
-            'html':    html_body,
-        }).encode()
-        req = urllib.request.Request(
-            'https://api.resend.com/emails',
-            data=payload,
-            headers={
-                'Authorization': f'Bearer {api_key}',
-                'Content-Type':  'application/json',
-            },
-            method='POST',
-        )
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            app.logger.info(f'[EMAIL] Enviado para {to_email}: {resp.status}')
-            return True
-    except Exception as e:
-        app.logger.error(f'[EMAIL] Erro ao enviar para {to_email}: {e}')
-        return False
-
-
-@app.route('/api/auth/forgot-password', methods=['POST'])
-def forgot_password():
-    if not _check_rate_limit('forgot'):
-        return jsonify({'error': 'Muitas tentativas. Aguarde antes de solicitar outro link.'}), 429
-    data  = request.get_json() or {}
-    email = data.get('email', '').strip().lower()
-    if not email:
-        return jsonify({'error': 'Informe o email'}), 400
-    user = User.query.filter_by(email=email).first()
-    if user:
-        import secrets, hashlib
-        token   = secrets.token_urlsafe(32)
-        expires = datetime.now(timezone.utc) + timedelta(hours=2)
-        user.reset_token         = hashlib.sha256(token.encode()).hexdigest()
-        user.reset_token_expires = expires
-        db.session.commit()
-        reset_link = f"mototracker://reset-password?token={token}"
-        app_url    = os.environ.get('APP_URL', 'http://localhost:5000')
-        fallback_link = f"{app_url}/reset-password?token={token}"
-        html = f"""
-        <div style="font-family:sans-serif;max-width:480px;margin:auto;background:#111;color:#fff;padding:32px;border-radius:12px">
-          <h1 style="color:#FFD100;margin-bottom:8px">🛵 Moto Tracker</h1>
-          <p style="color:#999">Você solicitou a redefinição de senha.</p>
-          <a href="{reset_link}" style="display:inline-block;background:#FFD100;color:#000;font-weight:900;padding:14px 28px;border-radius:8px;text-decoration:none;margin:16px 0">
-            REDEFINIR SENHA NO APP
-          </a>
-          <p style="color:#666;font-size:12px">Se o botão acima não abrir o app, <a href="{fallback_link}" style="color:#FFD100">clique aqui</a>.</p>
-          <p style="color:#666;font-size:12px">Link válido por 2 horas. Se não foi você, ignore este email.</p>
-        </div>
-        """
-        send_email(email, "Redefinição de senha — Moto Tracker", html)
-        app.logger.info(f"[RESET] link gerado para {email}")
-    return jsonify({'ok': True, 'message': 'Se o email existir, você receberá o link em breve.'})
-
-
-@app.route('/api/auth/reset-password', methods=['POST'])
-def reset_password():
-    import hashlib
-    data     = request.get_json() or {}
-    token    = data.get('token', '')
-    password = data.get('password', '')
-    if not token or len(password) < 6:
-        return jsonify({'error': 'Token e nova senha são obrigatórios'}), 400
-    token_hash = hashlib.sha256(token.encode()).hexdigest()
-    user = User.query.filter_by(reset_token=token_hash).first()
-    if not user or not user.reset_token_expires:
-        return jsonify({'error': 'Token inválido ou expirado'}), 400
-    from datetime import datetime, timezone
-    if datetime.now(timezone.utc) > user.reset_token_expires.replace(tzinfo=timezone.utc):
-        return jsonify({'error': 'Token expirado'}), 400
-    user.set_password(password)
-    user.reset_token         = None
-    user.reset_token_expires = None
-    db.session.commit()
-    return jsonify({'ok': True, 'message': 'Senha redefinida com sucesso!'})
-
-# ── /api/me ────────────────────────────────────────────────────────────────────
-@app.route('/api/me')
-@jwt_required
-def api_me():
-    user = current_user()
+        return None, (jsonify({'error': 'Token inválido'}), 401)
+    user = User.query.get(uid)
     if not user:
-        return jsonify({'error': 'Usuário não encontrado'}), 404
-    from models import Subscription
-    sub = user.subscription
-    if not sub:
-        sub = Subscription(user_id=user.id, plan='free', status='free')
-        db.session.add(sub)
+        return None, (jsonify({'error': 'Usuário não encontrado'}), 404)
+    if not user.is_admin:
+        return None, (jsonify({'error': 'Acesso negado — apenas super admins'}), 403)
+    return user, None
+
+
+def _get_ip():
+    return request.headers.get('X-Forwarded-For', request.remote_addr or 'unknown').split(',')[0].strip()
+
+
+def _log(admin, action, target_id=None, detail=''):
+    try:
+        entry = AdminLog(
+            admin_id  = admin.id,
+            action    = action,
+            target_id = target_id,
+            detail    = detail,
+            ip        = _get_ip(),
+        )
+        db.session.add(entry)
         db.session.commit()
-    data = user.to_dict()
-    data['subscription'] = sub.to_dict()
-    return jsonify(data)
+    except Exception as e:
+        current_app.logger.error(f'[ADMINLOG] Erro ao salvar log: {e}')
 
-# ── /api/summary ───────────────────────────────────────────────────────────────
-@app.route('/api/summary')
-@jwt_required
-def api_summary():
-    from models import Entry
-    from datetime import date
-    user = current_user()
-    today = date.today()
 
-    entries_mes = Entry.query.filter(
-        Entry.user_id == user.id,
-        Entry.date >= today.replace(day=1).isoformat()
-    ).all()
+def _get_config(key, default=''):
+    try:
+        row = AppConfig.query.get(key)
+        if row:
+            return row.value
+    except Exception:
+        pass
+    return os.environ.get(key.upper(), default)
 
-    total_mes   = sum(e.valor for e in entries_mes)
-    total_km    = sum(e.trip  for e in entries_mes)
-    dias_rodado = len(set(e.date for e in entries_mes))
+
+def _set_config(key, value):
+    row = AppConfig.query.get(key)
+    if row:
+        row.value = str(value)
+        row.updated_at = datetime.now(timezone.utc)
+    else:
+        row = AppConfig(key=key, value=str(value))
+        db.session.add(row)
+    db.session.commit()
+
+
+# ── Dashboard stats ────────────────────────────────────────────────────────────
+
+@admin_bp.route('/api/admin/stats')
+def admin_stats():
+    _, err = _require_admin()
+    if err: return err
+
+    total_users   = User.query.count()
+    pro_users     = Subscription.query.filter(
+        Subscription.plan == 'pro',
+        Subscription.status.in_(['active', 'trial', 'lifetime'])
+    ).count()
+    free_users    = total_users - pro_users
+    trial_users   = Subscription.query.filter_by(status='trial').count()
+    expired_users = Subscription.query.filter_by(status='expired').count()
+    banned_users  = Subscription.query.filter_by(status='banned').count()
+
+    week_ago    = datetime.now(timezone.utc) - timedelta(days=7)
+    today_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    new_week  = User.query.filter(User.created_at >= week_ago).count()
+    new_today = User.query.filter(User.created_at >= today_start).count()
+
+    plan_price  = float(os.environ.get('PLAN_PRICE', '12.90'))
+    active_paid = Subscription.query.filter_by(plan='pro', status='active').count()
+    mrr         = round(active_paid * plan_price, 2)
+    push_count  = User.query.filter(User.push_token != None, User.push_token != '').count()
 
     return jsonify({
-        'total_mes':   total_mes,
-        'total_km':    total_km,
-        'dias_rodado': dias_rodado,
-        'media_dia':   round(total_mes / dias_rodado, 2) if dias_rodado else 0,
+        'total_users':   total_users,
+        'pro_users':     pro_users,
+        'free_users':    free_users,
+        'trial_users':   trial_users,
+        'expired_users': expired_users,
+        'banned_users':  banned_users,
+        'new_today':     new_today,
+        'new_week':      new_week,
+        'mrr':           mrr,
+        'plan_price':    plan_price,
+        'push_tokens':   push_count,
     })
 
-# ── /api/me/name ───────────────────────────────────────────────────────────────
-@app.route('/api/me/name', methods=['PUT'])
-@jwt_required
-def update_name():
-    user = current_user()
-    if not user:
-        return jsonify({'error': 'Usuário não encontrado'}), 404
-    data = request.get_json() or {}
-    name = data.get('name', '').strip()
-    if not name:
-        return jsonify({'error': 'Nome não pode ser vazio'}), 400
-    user.name = name
-    db.session.commit()
-    return jsonify(user.to_dict())
+
+# ── Crescimento ────────────────────────────────────────────────────────────────
+
+@admin_bp.route('/api/admin/growth')
+def admin_growth():
+    _, err = _require_admin()
+    if err: return err
+
+    days   = int(request.args.get('days', 30))
+    result = []
+    for i in range(days - 1, -1, -1):
+        d       = date.today() - timedelta(days=i)
+        d_start = datetime(d.year, d.month, d.day, 0, 0, 0, tzinfo=timezone.utc)
+        d_end   = datetime(d.year, d.month, d.day, 23, 59, 59, tzinfo=timezone.utc)
+        count   = User.query.filter(User.created_at >= d_start, User.created_at <= d_end).count()
+        result.append({'date': d.isoformat(), 'count': count})
+    return jsonify(result)
 
 
-# ── /api/me/password ───────────────────────────────────────────────────────────
-@app.route('/api/me/password', methods=['PUT'])
-@jwt_required
-def update_password():
-    user = current_user()
-    if not user:
-        return jsonify({'error': 'Usuário não encontrado'}), 404
-    data = request.get_json() or {}
-    old_password = data.get('old_password', '')
-    new_password = data.get('new_password', '')
-    if not user.check_password(old_password):
-        return jsonify({'error': 'Senha atual incorreta'}), 400
-    if len(new_password) < 6:
-        return jsonify({'error': 'Nova senha deve ter ao menos 6 caracteres'}), 400
-    user.set_password(new_password)
+# ── Usuários ───────────────────────────────────────────────────────────────────
+
+@admin_bp.route('/api/admin/users')
+def admin_list_users():
+    _, err = _require_admin()
+    if err: return err
+
+    page     = int(request.args.get('page', 1))
+    per_page = int(request.args.get('per_page', 25))
+    search   = request.args.get('search', '').strip()
+    status_f = request.args.get('status', '')
+    plan_f   = request.args.get('plan', '')
+
+    query = User.query.outerjoin(Subscription)
+    mp_id_f  = request.args.get('mp_id', '').strip()
+    if search:
+        query = query.filter(db.or_(User.email.ilike(f'%{search}%'), User.name.ilike(f'%{search}%')))
+    if mp_id_f:
+        query = query.filter(Subscription.mp_subscription_id.ilike(f'%{mp_id_f}%'))
+    if status_f:
+        query = query.filter(Subscription.status == status_f)
+    if plan_f:
+        query = query.filter(Subscription.plan == plan_f)
+
+    query = query.order_by(User.created_at.desc())
+    total = query.count()
+    users = query.offset((page - 1) * per_page).limit(per_page).all()
+
+    result = []
+    for u in users:
+        sub = u.subscription
+        result.append({
+            'id': u.id, 'public_id': u.public_id, 'email': u.email,
+            'name': u.name, 'is_admin': u.is_admin, 'push_token': bool(u.push_token),
+            'created_at': u.created_at.isoformat() if u.created_at else None,
+            'subscription': {
+                'plan':       sub.plan       if sub else 'free',
+                'status':     sub.status     if sub else 'free',
+                'expires_at': sub.expiry_date.isoformat() if sub and sub.expiry_date else None,
+                'mp_id':      sub.mp_subscription_id if sub else None,
+            }
+        })
+
+    return jsonify({'users': result, 'total': total, 'page': page, 'pages': max(1, (total + per_page - 1) // per_page)})
+
+
+@admin_bp.route('/api/admin/users/<int:uid>')
+def admin_user_detail(uid):
+    _, err = _require_admin()
+    if err: return err
+
+    u = User.query.get(uid)
+    if not u: return jsonify({'error': 'Usuário não encontrado'}), 404
+
+    sub = u.subscription
+    return jsonify({
+        'id': u.id, 'public_id': u.public_id, 'email': u.email,
+        'name': u.name, 'is_admin': u.is_admin, 'push_token': bool(u.push_token),
+        'created_at': u.created_at.isoformat() if u.created_at else None,
+        'subscription': {
+            'plan': sub.plan if sub else 'free', 'status': sub.status if sub else 'free',
+            'expires_at': sub.expiry_date.isoformat() if sub and sub.expiry_date else None,
+            'mp_id': sub.mp_subscription_id if sub else None,
+            'mp_email': sub.mp_payer_email if sub else None,
+        },
+        'stats': {
+            'entries': Entry.query.filter_by(user_id=uid).count(),
+            'gastos':  Gasto.query.filter_by(user_id=uid).count(),
+        }
+    })
+
+
+# ── Editar assinatura ──────────────────────────────────────────────────────────
+
+@admin_bp.route('/api/admin/users/<int:uid>/subscription', methods=['PUT'])
+def admin_edit_subscription(uid):
+    admin, err = _require_admin()
+    if err: return err
+
+    data   = request.get_json() or {}
+    action = data.get('action')
+    target = User.query.get(uid)
+    if not target: return jsonify({'error': 'Usuário não encontrado'}), 404
+
+    sub = target.subscription
+    if not sub:
+        sub = Subscription(user_id=target.id, plan='free', status='free')
+        db.session.add(sub)
+
+    today     = date.today()
+    plan_days = int(os.environ.get('PLAN_DAYS', '30'))
+
+    if action == 'activate_pro':
+        days = int(data.get('days', plan_days))
+        base = sub.expiry_date if (sub.expiry_date and sub.expiry_date.date() > today) else datetime.now(timezone.utc)
+        sub.plan = 'pro'; sub.status = 'active'; sub.expiry_date = base + timedelta(days=days)
+        detail = f'PRO {days}d → {target.email}'
+    elif action == 'activate_lifetime':
+        sub.plan = 'pro'; sub.status = 'lifetime'; sub.expiry_date = None
+        detail = f'Lifetime → {target.email}'
+    elif action == 'activate_trial':
+        days = int(data.get('days', 7))
+        sub.plan = 'pro'; sub.status = 'trial'; sub.expiry_date = datetime.now(timezone.utc) + timedelta(days=days)
+        detail = f'Trial {days}d → {target.email}'
+    elif action == 'add_days':
+        days = int(data.get('days', plan_days))
+        base = sub.expiry_date if (sub.expiry_date and sub.expiry_date.date() > today) else datetime.now(timezone.utc)
+        sub.plan = 'pro'; sub.status = 'active'; sub.expiry_date = base + timedelta(days=days)
+        detail = f'+{days}d → {target.email}'
+    elif action == 'revoke':
+        sub.plan = 'free'; sub.status = 'free'; sub.expiry_date = None
+        detail = f'Revogado → {target.email}'
+    else:
+        return jsonify({'error': 'Ação inválida'}), 400
+
     db.session.commit()
+    _log(admin, action, target_id=uid, detail=detail)
+    return jsonify({'ok': True, 'subscription': {
+        'plan': sub.plan, 'status': sub.status,
+        'expires_at': sub.expiry_date.isoformat() if sub.expiry_date else None,
+    }})
+
+
+# ── Ban / Delete ───────────────────────────────────────────────────────────────
+
+@admin_bp.route('/api/admin/users/<int:uid>/ban', methods=['POST'])
+def admin_ban_user(uid):
+    admin, err = _require_admin()
+    if err: return err
+
+    target = User.query.get(uid)
+    if not target: return jsonify({'error': 'Usuário não encontrado'}), 404
+    if target.is_admin: return jsonify({'error': 'Não é possível banir um admin'}), 400
+
+    action = (request.get_json() or {}).get('action', 'ban')
+    sub = target.subscription
+    if not sub:
+        sub = Subscription(user_id=target.id, plan='free', status='free')
+        db.session.add(sub)
+
+    if action == 'ban':
+        sub.plan = 'free'; sub.status = 'banned'
+        detail = f'Banido: {target.email}'
+    else:
+        sub.plan = 'free'; sub.status = 'free'
+        detail = f'Desbanido: {target.email}'
+
+    db.session.commit()
+    _log(admin, action, target_id=uid, detail=detail)
+    return jsonify({'ok': True, 'status': sub.status})
+
+
+@admin_bp.route('/api/admin/users/<int:uid>', methods=['DELETE'])
+def admin_delete_user(uid):
+    admin, err = _require_admin()
+    if err: return err
+
+    target = User.query.get(uid)
+    if not target: return jsonify({'error': 'Usuário não encontrado'}), 404
+    if target.is_admin: return jsonify({'error': 'Não é possível deletar um admin'}), 400
+
+    email = target.email
+    db.session.delete(target)
+    db.session.commit()
+    _log(admin, 'delete', target_id=uid, detail=f'Deletado: {email}')
     return jsonify({'ok': True})
 
 
+# ── Impersonar ────────────────────────────────────────────────────────────────
 
-# ── /api/auth/refresh ──────────────────────────────────────────────────────────
-@app.route('/api/auth/refresh', methods=['POST'])
-@jwt_required
-def refresh_token():
-    """Renova o token JWT — chamado silenciosamente pelo app quando expira em < 2 dias."""
-    user = current_user()
-    if not user:
-        return jsonify({'error': 'Usuário não encontrado'}), 404
-    return jsonify({'token': make_token(user.id)})
+@admin_bp.route('/api/admin/users/<int:uid>/impersonate', methods=['POST'])
+def admin_impersonate(uid):
+    admin, err = _require_admin()
+    if err: return err
 
-# ── Blueprints ─────────────────────────────────────────────────────────────────
-from routes.entries import entries_bp
-from routes.parts   import parts_bp
-from routes.gastos  import gastos_bp
-from routes.goals   import goals_bp
-from routes.admin   import admin_bp
+    target = User.query.get(uid)
+    if not target: return jsonify({'error': 'Usuário não encontrado'}), 404
 
-app.register_blueprint(entries_bp, url_prefix='/api/entries')
-app.register_blueprint(parts_bp,   url_prefix='/api/parts')
-app.register_blueprint(gastos_bp,  url_prefix='/api/gastos')
-app.register_blueprint(goals_bp,   url_prefix='/api/goals')
-app.register_blueprint(admin_bp)
+    secret  = os.environ.get('JWT_SECRET_KEY', 'dev-only-jwt-not-for-production')
+    payload = {
+        'user_id': target.id,
+        'impersonated_by': admin.id,
+        'exp': datetime.now(timezone.utc) + timedelta(minutes=15),
+        'iat': datetime.now(timezone.utc),
+    }
+    token = pyjwt.encode(payload, secret, algorithm='HS256')
+    _log(admin, 'impersonate', target_id=uid, detail=f'Impersonou {target.email}')
+    return jsonify({
+        'ok': True, 'token': token, 'expires_in': '15 minutos',
+        'user': {'id': target.id, 'email': target.email, 'name': target.name},
+    })
 
-try:
-    from routes.subscription import subscription_bp
-    app.register_blueprint(subscription_bp)
-except Exception as e:
-    app.logger.warning(f'subscription_bp nao carregado: {e}')
 
-app.jwt_required  = jwt_required
-app.current_user  = current_user
+# ── Push notifications ────────────────────────────────────────────────────────
 
-# ── Criar tabelas e migrar colunas novas automaticamente ──────────────────────
-with app.app_context():
-    db.create_all()
+@admin_bp.route('/api/me/push-token', methods=['POST'])
+def save_push_token():
+    """Chamado pelo app ao abrir para registrar o Expo push token."""
+    auth = request.headers.get('Authorization', '')
+    if not auth.startswith('Bearer '):
+        return jsonify({'error': 'Não autenticado'}), 401
     try:
-        from sqlalchemy import text
-        with db.engine.connect() as conn:
-            migrations = [
-                # v1.0 — colunas de abastecimento (litros + odômetro)
-                "ALTER TABLE gastos        ADD COLUMN IF NOT EXISTS litros FLOAT DEFAULT 0.0",
-                "ALTER TABLE gastos        ADD COLUMN IF NOT EXISTS km_odometro FLOAT DEFAULT 0.0",
-                # v1.0 — aviso percentual e km acumulado de peças
-                "ALTER TABLE parts         ADD COLUMN IF NOT EXISTS warn_pct INTEGER DEFAULT 20",
-                "ALTER TABLE parts         ADD COLUMN IF NOT EXISTS km_app_at_troca FLOAT DEFAULT 0.0",
-                # v1.1 — reestruturação de assinaturas (expiry_date substitui expires_at)
-                "ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS expiry_date TIMESTAMP",
-                "ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS mp_subscription_id VARCHAR(120)",
-                "ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS mp_payer_email VARCHAR(120)",
-                "ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS last_payment_date DATE",
-                "UPDATE subscriptions SET expiry_date = expires_at WHERE expiry_date IS NULL AND expires_at IS NOT NULL",
-                "ALTER TABLE subscriptions DROP COLUMN IF EXISTS expires_at",
-                # v1.1 — tabela de metas diária/semanal
-                "CREATE TABLE IF NOT EXISTS goals (id SERIAL PRIMARY KEY, user_id INTEGER UNIQUE REFERENCES users(id) ON DELETE CASCADE, meta_dia FLOAT DEFAULT 0.0, meta_semana FLOAT DEFAULT 0.0, created_at TIMESTAMP DEFAULT NOW())",
-                # v1.2 — recuperação de senha por email
-                "ALTER TABLE users ADD COLUMN IF NOT EXISTS reset_token VARCHAR(128)",
-                "ALTER TABLE users ADD COLUMN IF NOT EXISTS reset_token_expires TIMESTAMP",
-                # v1.4 — remover índice único de nome (nomes duplicados permitidos)
-                "DROP INDEX IF EXISTS uq_users_name_lower",
-                # v1.3 — controle de trial por device_id
-                "CREATE TABLE IF NOT EXISTS device_trials (id SERIAL PRIMARY KEY, device_id VARCHAR(200) UNIQUE NOT NULL, user_id INTEGER REFERENCES users(id) ON DELETE CASCADE, used_at TIMESTAMP DEFAULT NOW())",
-                "CREATE INDEX IF NOT EXISTS idx_device_trials_device_id ON device_trials (device_id)",
-                # v1.3 — rate limiting persistente (sobrevive a restarts do Railway)
-                "CREATE TABLE IF NOT EXISTS rate_limits (id SERIAL PRIMARY KEY, key VARCHAR(200) NOT NULL, ts DOUBLE PRECISION NOT NULL)",
-                "CREATE INDEX IF NOT EXISTS idx_rate_limits_key ON rate_limits (key)",
-                # v2.0 — push token, admin logs, app config
-                "ALTER TABLE users ADD COLUMN IF NOT EXISTS push_token VARCHAR(200)",
-                """CREATE TABLE IF NOT EXISTS admin_logs (
-                    id SERIAL PRIMARY KEY,
-                    admin_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
-                    action VARCHAR(60) NOT NULL,
-                    target_id INTEGER,
-                    detail VARCHAR(400) DEFAULT '',
-                    ip VARCHAR(60) DEFAULT '',
-                    created_at TIMESTAMP DEFAULT NOW()
-                )""",
-                "CREATE INDEX IF NOT EXISTS idx_admin_logs_created ON admin_logs (created_at DESC)",
-                "CREATE INDEX IF NOT EXISTS idx_admin_logs_action ON admin_logs (action)",
-                """CREATE TABLE IF NOT EXISTS app_config (
-                    key VARCHAR(80) PRIMARY KEY,
-                    value TEXT DEFAULT '',
-                    updated_at TIMESTAMP DEFAULT NOW()
-                )""",
-                "INSERT INTO app_config (key, value) VALUES ('maintenance_mode', 'false') ON CONFLICT (key) DO NOTHING",
-                "INSERT INTO app_config (key, value) VALUES ('maintenance_msg', 'App em manutenção. Voltamos em breve! 🔧') ON CONFLICT (key) DO NOTHING",
-                "INSERT INTO app_config (key, value) VALUES ('maintenance_eta', '') ON CONFLICT (key) DO NOTHING",
-                "INSERT INTO app_config (key, value) VALUES ('app_version', '1.0.0') ON CONFLICT (key) DO NOTHING",
-                "INSERT INTO app_config (key, value) VALUES ('min_version', '1.0.0') ON CONFLICT (key) DO NOTHING",
-            ]
-            for sql in migrations:
-                try:
-                    conn.execute(text(sql))
-                except Exception:
-                    pass
-            conn.commit()
-    except Exception as e:
-        app.logger.warning(f'Auto-migrate warning: {e}')
+        secret  = os.environ.get('JWT_SECRET_KEY', 'dev-only-jwt-not-for-production')
+        payload = pyjwt.decode(auth.split(' ', 1)[1], secret, algorithms=['HS256'])
+        uid     = payload['user_id']
+    except Exception:
+        return jsonify({'error': 'Token inválido'}), 401
+
+    user = User.query.get(uid)
+    if not user: return jsonify({'error': 'Usuário não encontrado'}), 404
+
+    token = (request.get_json() or {}).get('token', '').strip()
+    if token:
+        user.push_token = token
+        db.session.commit()
+    return jsonify({'ok': True})
 
 
-# ── Job de expiração de planos ─────────────────────────────────────────────────
-def expire_subscriptions():
-    with app.app_context():
-        try:
-            from datetime import datetime, timezone
-            from models import Subscription
-            now = datetime.now(timezone.utc).date()
-            expired = Subscription.query.filter(
+@admin_bp.route('/api/admin/push/stats')
+def admin_push_stats():
+    _, err = _require_admin()
+    if err: return err
+
+    total = User.query.filter(User.push_token != None, User.push_token != '').count()
+    pro   = db.session.query(User).join(Subscription).filter(
+        User.push_token != None, User.push_token != '',
+        Subscription.plan == 'pro',
+        Subscription.status.in_(['active', 'trial', 'lifetime'])
+    ).count()
+    return jsonify({'total': total, 'pro': pro, 'free': total - pro})
+
+
+@admin_bp.route('/api/admin/push/send', methods=['POST'])
+def admin_push_send():
+    admin, err = _require_admin()
+    if err: return err
+
+    data    = request.get_json() or {}
+    title   = data.get('title', '').strip()
+    body    = data.get('body', '').strip()
+    segment = data.get('segment', 'all')
+    token   = data.get('expo_token', '').strip()
+
+    if not title or not body:
+        return jsonify({'error': 'Título e mensagem são obrigatórios'}), 400
+
+    tokens = []
+    if token:
+        tokens = [token]
+    else:
+        q = User.query.filter(User.push_token != None, User.push_token != '')
+        if segment == 'pro':
+            q = q.join(Subscription).filter(
                 Subscription.plan == 'pro',
-                Subscription.status.in_(['trial', 'active']),
-                Subscription.status != 'lifetime',
-                Subscription.expiry_date < now,
-            ).all()
-            for sub in expired:
-                sub.status = 'expired'
-                app.logger.info(f'Plano expirado: user_id={sub.user_id}')
-            if expired:
-                db.session.commit()
-        except Exception as e:
-            app.logger.error(f'expire_subscriptions error: {e}')
+                Subscription.status.in_(['active', 'trial', 'lifetime'])
+            )
+        elif segment == 'free':
+            q = q.outerjoin(Subscription).filter(
+                db.or_(Subscription.plan == 'free', Subscription.plan == None)
+            )
+        tokens = [u.push_token for u in q.all() if u.push_token]
 
-import threading
-def _start_expiry_job():
-    import time
-    consecutive_failures = 0
-    MAX_CONSECUTIVE_FAILURES = 5
+    if not tokens:
+        return jsonify({'ok': True, 'sent': 0, 'note': 'Nenhum token encontrado para este segmento.'})
 
-    while True:
+    sent = 0
+    errors = []
+    for i in range(0, len(tokens), 100):
+        batch    = tokens[i:i + 100]
+        messages = [{'to': t, 'title': title, 'body': body, 'sound': 'default'} for t in batch]
         try:
-            expire_subscriptions()
-            consecutive_failures = 0
+            req = urllib.request.Request(
+                'https://exp.host/--/api/v2/push/send',
+                data=json.dumps(messages).encode(),
+                headers={'Content-Type': 'application/json', 'Accept': 'application/json'},
+                method='POST'
+            )
+            with urllib.request.urlopen(req, timeout=15):
+                sent += len(batch)
         except Exception as e:
-            consecutive_failures += 1
-            with app.app_context():
-                app.logger.error(
-                    f'[EXPIRY_JOB] Falha inesperada (tentativa {consecutive_failures}): {e}'
-                )
-                if consecutive_failures >= MAX_CONSECUTIVE_FAILURES:
-                    app.logger.critical(
-                        f'[EXPIRY_JOB] {consecutive_failures} falhas consecutivas! '
-                        'Verifique a conexão com o banco de dados.'
-                    )
-        time.sleep(3600)
+            errors.append(str(e))
 
-_expiry_thread = threading.Thread(target=_start_expiry_job, daemon=True)
-_expiry_thread.start()
+    _log(admin, 'push_sent', detail=f'"{title}" seg={segment} sent={sent}')
+    return jsonify({'ok': True, 'sent': sent, 'total_tokens': len(tokens), 'errors': errors})
 
-if __name__ == '__main__':
-    app.run(debug=True, host='0.0.0.0', port=int(os.environ.get('PORT', 5000)))
 
-# Rota /api/admin/migrate removida — migrations rodam automaticamente no startup
+# ── Config & Manutenção ───────────────────────────────────────────────────────
+
+@admin_bp.route('/api/admin/config', methods=['GET'])
+def admin_get_config():
+    _, err = _require_admin()
+    if err: return err
+
+    return jsonify({
+        'app_version':       _get_config('app_version',  os.environ.get('APP_VERSION', '1.0.0')),
+        'min_version':       _get_config('min_version',  os.environ.get('MIN_VERSION', '1.0.0')),
+        'maintenance_mode':  _get_config('maintenance_mode', 'false').lower() == 'true',
+        'maintenance_msg':   _get_config('maintenance_msg', 'App em manutenção. Voltamos em breve! 🔧'),
+        'maintenance_eta':   _get_config('maintenance_eta', ''),
+        'trial_days':        int(os.environ.get('TRIAL_DAYS', '7')),
+        'plan_price':        float(os.environ.get('PLAN_PRICE', '12.90')),
+        'plan_days':         int(os.environ.get('PLAN_DAYS', '30')),
+        'app_url':           os.environ.get('APP_URL', ''),
+        'mp_sandbox':        os.environ.get('MP_SANDBOX', 'false').lower() == 'true',
+        'mp_configured':     bool(os.environ.get('MP_ACCESS_TOKEN', '')),
+        'resend_configured': bool(os.environ.get('RESEND_API_KEY', '')),
+    })
+
+
+@admin_bp.route('/api/admin/config', methods=['PUT'])
+def admin_set_config():
+    admin, err = _require_admin()
+    if err: return err
+
+    data    = request.get_json() or {}
+    allowed = ['app_version', 'min_version', 'maintenance_mode', 'maintenance_msg', 'maintenance_eta']
+    changed = []
+    for key in allowed:
+        if key in data:
+            _set_config(key, data[key])
+            changed.append(key)
+
+    if changed:
+        action = 'maintenance_on' if data.get('maintenance_mode') == 'true' else \
+                 'maintenance_off' if data.get('maintenance_mode') == 'false' else 'config_update'
+        _log(admin, action, detail=f'Atualizou: {", ".join(changed)}')
+
+    return jsonify({'ok': True, 'updated': changed})
+
+
+@admin_bp.route('/api/app/status')
+def app_status():
+    """Rota pública — app chama ao iniciar para checar manutenção e versão."""
+    maintenance = _get_config('maintenance_mode', 'false').lower() == 'true'
+    return jsonify({
+        'maintenance':     maintenance,
+        'maintenance_msg': _get_config('maintenance_msg', '') if maintenance else '',
+        'maintenance_eta': _get_config('maintenance_eta', '') if maintenance else '',
+        'min_version':     _get_config('min_version', os.environ.get('MIN_VERSION', '1.0.0')),
+        'current_version': _get_config('app_version',  os.environ.get('APP_VERSION', '1.0.0')),
+    })
+
+
+# ── Logs de atividade ─────────────────────────────────────────────────────────
+
+@admin_bp.route('/api/admin/logs')
+def admin_get_logs():
+    _, err = _require_admin()
+    if err: return err
+
+    page     = int(request.args.get('page', 1))
+    per_page = int(request.args.get('per_page', 30))
+    action_f = request.args.get('action', '')
+
+    query = AdminLog.query
+    if action_f:
+        query = query.filter(AdminLog.action == action_f)
+    query = query.order_by(AdminLog.created_at.desc())
+    total = query.count()
+    logs  = query.offset((page - 1) * per_page).limit(per_page).all()
+
+    result = []
+    for log in logs:
+        admin_user  = User.query.get(log.admin_id)
+        target_user = User.query.get(log.target_id) if log.target_id else None
+        d = log.to_dict()
+        d['admin_email']  = admin_user.email  if admin_user  else '?'
+        d['target_email'] = target_user.email if target_user else None
+        result.append(d)
+
+    return jsonify({'logs': result, 'total': total, 'page': page,
+                    'pages': max(1, (total + per_page - 1) // per_page)})
+
+
+@admin_bp.route('/api/admin/logs/stats')
+def admin_logs_stats():
+    _, err = _require_admin()
+    if err: return err
+
+    today_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    month_start = datetime.now(timezone.utc).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+
+    return jsonify({
+        'actions_today': AdminLog.query.filter(AdminLog.created_at >= today_start).count(),
+        'bans_month':    AdminLog.query.filter(AdminLog.action == 'ban', AdminLog.created_at >= month_start).count(),
+        'plans_month':   AdminLog.query.filter(
+            AdminLog.action.in_(['activate_pro', 'activate_lifetime', 'activate_trial', 'add_days']),
+            AdminLog.created_at >= month_start
+        ).count(),
+    })
+
+
+# ── Device Trials ─────────────────────────────────────────────────────────────
+
+@admin_bp.route('/api/admin/device-trials')
+def admin_device_trials():
+    _, err = _require_admin()
+    if err: return err
+
+    total  = DeviceTrial.query.count()
+    recent = DeviceTrial.query.order_by(DeviceTrial.used_at.desc()).limit(20).all()
+    return jsonify({
+        'total': total,
+        'recent': [{
+            'device_id': d.device_id[:16] + '...',
+            'user_id':   d.user_id,
+            'used_at':   d.used_at.isoformat() if d.used_at else None,
+        } for d in recent]
+    })
+
+
+# ── Deploy via GitHub Actions ─────────────────────────────────────────────────
+
+@admin_bp.route('/api/admin/deploy', methods=['POST'])
+def admin_deploy():
+    admin, err = _require_admin()
+    if err: return err
+
+    data    = request.get_json() or {}
+    message = data.get('message', 'Atualização via painel admin').strip()
+    branch  = data.get('branch', 'production').strip()
+
+    github_token = os.environ.get('GITHUB_ACTIONS_TOKEN', '')
+    github_repo  = os.environ.get('GITHUB_REPO', 'mateuspserra/frontend')
+
+    if not github_token:
+        return jsonify({'error': 'GITHUB_ACTIONS_TOKEN não configurado no Railway.'}), 500
+
+    try:
+        payload = json.dumps({
+            'ref': 'main',
+            'inputs': {
+                'message': message,
+                'branch':  branch,
+            }
+        }).encode()
+
+        req = urllib.request.Request(
+            f'https://api.github.com/repos/{github_repo}/actions/workflows/eas-update.yml/dispatches',
+            data=payload,
+            headers={
+                'Authorization': f'Bearer {github_token}',
+                'Accept':        'application/vnd.github+json',
+                'Content-Type':  'application/json',
+                'X-GitHub-Api-Version': '2022-11-28',
+            },
+            method='POST'
+        )
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            status = resp.status
+
+        _log(admin, 'deploy', detail=f'Deploy disparado: "{message}" → branch={branch}')
+        return jsonify({'ok': True, 'message': message, 'branch': branch, 'github_status': status})
+
+    except urllib.error.HTTPError as e:
+        body = e.read().decode()
+        return jsonify({'error': f'GitHub API erro {e.code}: {body}'}), 500
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+
+@admin_bp.route('/api/admin/deploy/status')
+def admin_deploy_status():
+    _, err = _require_admin()
+    if err: return err
+
+    github_token = os.environ.get('GITHUB_ACTIONS_TOKEN', '')
+    github_repo  = os.environ.get('GITHUB_REPO', 'mateuspserra/frontend')
+
+    if not github_token:
+        return jsonify({'error': 'GITHUB_ACTIONS_TOKEN não configurado.'}), 500
+
+    try:
+        req = urllib.request.Request(
+            f'https://api.github.com/repos/{github_repo}/actions/workflows/eas-update.yml/runs?per_page=5',
+            headers={
+                'Authorization': f'Bearer {github_token}',
+                'Accept': 'application/vnd.github+json',
+                'X-GitHub-Api-Version': '2022-11-28',
+            }
+        )
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            result = json.loads(resp.read())
+
+        runs = [{
+            'id':         r['id'],
+            'status':     r['status'],
+            'conclusion': r['conclusion'],
+            'message':    r['display_title'],
+            'created_at': r['created_at'],
+            'url':        r['html_url'],
+        } for r in result.get('workflow_runs', [])]
+
+        return jsonify({'ok': True, 'runs': runs})
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
