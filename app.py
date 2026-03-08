@@ -169,6 +169,32 @@ def user_response(user):
 
 # ── Auth endpoints ─────────────────────────────────────────────────────────────
 
+
+@app.route('/api/migrate-v2')
+def migrate_v2():
+    results = []
+    try:
+        from sqlalchemy import text
+        with db.engine.connect() as conn:
+            sqls = [
+                "ALTER TABLE users ADD COLUMN IF NOT EXISTS push_token VARCHAR(200)",
+                "CREATE TABLE IF NOT EXISTS admin_logs (id SERIAL PRIMARY KEY, admin_id INTEGER REFERENCES users(id) ON DELETE SET NULL, action VARCHAR(60) NOT NULL, target_id INTEGER, detail VARCHAR(400) DEFAULT \'\', ip VARCHAR(60) DEFAULT \'\', created_at TIMESTAMP DEFAULT NOW())",
+                "CREATE TABLE IF NOT EXISTS app_config (key VARCHAR(80) PRIMARY KEY, value TEXT DEFAULT \'\', updated_at TIMESTAMP DEFAULT NOW())",
+                "INSERT INTO app_config (key,value) VALUES (\'maintenance_mode\',\'false\') ON CONFLICT (key) DO NOTHING",
+                "INSERT INTO app_config (key,value) VALUES (\'app_version\',\'1.0.0\') ON CONFLICT (key) DO NOTHING",
+                "INSERT INTO app_config (key,value) VALUES (\'min_version\',\'1.0.0\') ON CONFLICT (key) DO NOTHING",
+            ]
+            for sql in sqls:
+                try:
+                    conn.execute(text(sql))
+                    results.append({'sql': sql[:50], 'ok': True})
+                except Exception as e:
+                    results.append({'sql': sql[:50], 'ok': False, 'err': str(e)})
+            conn.commit()
+        return jsonify({'ok': True, 'results': results})
+    except Exception as e:
+        return jsonify({'ok': False, 'error': str(e)}), 500
+
 @app.route('/api/health')
 def health():
     return jsonify({'ok': True, 'ts': datetime.now(timezone.utc).isoformat()})
