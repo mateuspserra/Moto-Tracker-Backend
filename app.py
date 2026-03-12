@@ -33,7 +33,18 @@ if not _JWT_SECRET or _JWT_SECRET == 'jwt-troque-em-producao':
 app.secret_key = _SECRET_KEY
 
 # ── CORS ─────────────────────────────────────────────────────────────────────
-CORS(app, resources={r"/api/*": {"origins": "*"}})
+CORS(app,
+     resources={r"/api/*": {"origins": "*"}},
+     supports_credentials=False,
+     allow_headers=["Content-Type", "Authorization"],
+     methods=["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"])
+
+@app.after_request
+def after_request(response):
+    response.headers["Access-Control-Allow-Origin"]  = "*"
+    response.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization"
+    response.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, DELETE, PATCH, OPTIONS"
+    return response
 
 # ── Proxy fix (Railway) ────────────────────────────────────────────────────────
 from werkzeug.middleware.proxy_fix import ProxyFix
