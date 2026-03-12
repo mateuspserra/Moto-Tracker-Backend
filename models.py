@@ -79,6 +79,7 @@ class Part(db.Model):
     last_troca_date = db.Column(db.String(10), default='')
     note            = db.Column(db.String(300), default='')
     created_at      = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
+    logs = db.relationship('MaintenanceLog', backref='part', lazy=True, cascade='all, delete-orphan', foreign_keys='MaintenanceLog.part_id')
 
     def to_dict(self):
         return {
