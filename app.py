@@ -32,17 +32,19 @@ if not _JWT_SECRET or _JWT_SECRET == 'jwt-troque-em-producao':
 
 app.secret_key = _SECRET_KEY
 
-# ── CORS restrito à URL do Railway em produção ───────────────────────────────
-_APP_URL      = os.environ.get('APP_URL', 'http://localhost:5000').rstrip('/')
-_EXTRA_ORIGINS = [o.strip() for o in os.environ.get('ALLOWED_ORIGINS', '').split(',') if o.strip()]
-_IS_PROD      = bool(os.environ.get('RAILWAY_ENVIRONMENT'))
+# ── CORS ─────────────────────────────────────────────────────────────────────
+CORS(app,
+     resources={r"/api/*": {"origins": "*"}},
+     supports_credentials=False,
+     allow_headers=["Content-Type", "Authorization"],
+     methods=["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"])
 
-if _IS_PROD:
-    _ALLOWED_ORIGINS = [_APP_URL] + _EXTRA_ORIGINS
-else:
-    _ALLOWED_ORIGINS = ['*']
-
-CORS(app, resources={r"/api/*": {"origins": _ALLOWED_ORIGINS}})
+@app.after_request
+def after_request(response):
+    response.headers["Access-Control-Allow-Origin"]  = "*"
+    response.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization"
+    response.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, DELETE, PATCH, OPTIONS"
+    return response
 
 # ── Proxy fix (Railway) ────────────────────────────────────────────────────────
 from werkzeug.middleware.proxy_fix import ProxyFix
