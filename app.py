@@ -33,18 +33,22 @@ if not _JWT_SECRET or _JWT_SECRET == 'jwt-troque-em-producao':
 app.secret_key = _SECRET_KEY
 
 # ── CORS ─────────────────────────────────────────────────────────────────────
+# Origens permitidas: admin panel Vercel + app Android (capacitor/expo)
+# Para adicionar uma nova origem, inclua na lista abaixo.
+_CORS_ORIGINS = [
+    "https://mototracker-admin.vercel.app",
+    "capacitor://localhost",       # Android Capacitor
+    "http://localhost",            # Expo dev client
+    "http://localhost:8081",       # Metro bundler
+    "http://localhost:19006",      # Expo web
+    "http://10.0.2.2:8081",       # Android emulator
+]
+
 CORS(app,
-     resources={r"/api/*": {"origins": "*"}},
+     resources={r"/api/*": {"origins": _CORS_ORIGINS}},
      supports_credentials=False,
      allow_headers=["Content-Type", "Authorization"],
      methods=["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"])
-
-@app.after_request
-def after_request(response):
-    response.headers["Access-Control-Allow-Origin"]  = "*"
-    response.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization"
-    response.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, DELETE, PATCH, OPTIONS"
-    return response
 
 # ── Proxy fix (Railway) ────────────────────────────────────────────────────────
 from werkzeug.middleware.proxy_fix import ProxyFix
@@ -82,10 +86,24 @@ _RATE_LIMITS = {
     'forgot':   (5,  3600),  # 5 tentativas por hora
 }
 
+def _get_real_ip() -> str:
+    """
+    Retorna o IP real do cliente.
+    No Railway, o IP real vem como o ÚLTIMO item do X-Forwarded-For
+    (injetado pelo proxy da plataforma). Aceitar o PRIMEIRO seria
+    trivialmente bypassável via spoofing.
+    """
+    fwd = request.headers.get('X-Forwarded-For', '').strip()
+    if fwd:
+        # Railway injeta o IP real no final da cadeia
+        return fwd.split(',')[-1].strip()
+    return request.remote_addr or 'unknown'
+
+
 def _check_rate_limit(endpoint: str) -> bool:
     import time
     from sqlalchemy import text
-    ip = request.headers.get('X-Forwarded-For', request.remote_addr or 'unknown').split(',')[0].strip()
+    ip = _get_real_ip()
     max_calls, window = _RATE_LIMITS.get(endpoint, (20, 60))
     now = time.time()
     key = f"{ip}:{endpoint}"
@@ -377,18 +395,25 @@ def api_me():
 @jwt_required
 def api_summary():
     from models import Entry
+    from sqlalchemy import func
     from datetime import date
-    user = current_user()
+    user  = current_user()
     today = date.today()
+    mes_inicio = today.replace(day=1).isoformat()
 
-    entries_mes = Entry.query.filter(
+    # Uma única query SQL com agregação — sem trazer objetos para o Python
+    result = db.session.query(
+        func.coalesce(func.sum(Entry.valor), 0.0).label('total_mes'),
+        func.coalesce(func.sum(Entry.trip),  0.0).label('total_km'),
+        func.count(func.distinct(Entry.date)).label('dias_rodado'),
+    ).filter(
         Entry.user_id == user.id,
-        Entry.date >= today.replace(day=1).isoformat()
-    ).all()
+        Entry.date >= mes_inicio,
+    ).one()
 
-    total_mes   = sum(e.valor for e in entries_mes)
-    total_km    = sum(e.trip  for e in entries_mes)
-    dias_rodado = len(set(e.date for e in entries_mes))
+    total_mes   = float(result.total_mes)
+    total_km    = float(result.total_km)
+    dias_rodado = int(result.dias_rodado)
 
     return jsonify({
         'total_mes':   total_mes,
