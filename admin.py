@@ -1,0 +1,823 @@
+"""
+routes/admin.py — Super Admin API completa
+Todas as rotas exigem is_admin=True no JWT.
+Features: stats, users, subscriptions, ban, delete, push, config, logs, impersonate, maintenance
+"""
+
+import os
+import json
+import urllib.request
+from datetime import datetime, timezone, date, timedelta
+from flask import Blueprint, jsonify, request, current_app
+from models import Waitlist, db, User, Subscription, Entry, Gasto, DeviceTrial, AdminLog, AppConfig
+import jwt as pyjwt
+
+admin_bp = Blueprint('admin', __name__)
+
+# ── Auth helper ────────────────────────────────────────────────────────────────
+
+def _require_admin():
+    auth = request.headers.get('Authorization', '')
+    if not auth.startswith('Bearer '):
+        return None, (jsonify({'error': 'Não autenticado'}), 401)
+    try:
+        secret  = os.environ.get('JWT_SECRET_KEY', 'dev-only-jwt-not-for-production')
+        payload = pyjwt.decode(auth.split(' ', 1)[1], secret, algorithms=['HS256'])
+        uid     = payload['user_id']
+    except pyjwt.ExpiredSignatureError:
+        return None, (jsonify({'error': 'Token expirado'}), 401)
+    except Exception:
+        return None, (jsonify({'error': 'Token inválido'}), 401)
+    user = User.query.get(uid)
+    if not user:
+        return None, (jsonify({'error': 'Usuário não encontrado'}), 404)
+    if not user.is_admin:
+        return None, (jsonify({'error': 'Acesso negado — apenas super admins'}), 403)
+    return user, None
+
+
+def _get_ip():
+    return request.headers.get('X-Forwarded-For', request.remote_addr or 'unknown').split(',')[0].strip()
+
+
+def _log(admin, action, target_id=None, detail=''):
+    try:
+        entry = AdminLog(
+            admin_id  = admin.id,
+            action    = action,
+            target_id = target_id,
+            detail    = detail,
+            ip        = _get_ip(),
+        )
+        db.session.add(entry)
+        db.session.commit()
+    except Exception as e:
+        current_app.logger.error(f'[ADMINLOG] Erro ao salvar log: {e}')
+
+
+def _get_config(key, default=''):
+    try:
+        row = AppConfig.query.get(key)
+        if row:
+            return row.value
+    except Exception:
+        pass
+    return os.environ.get(key.upper(), default)
+
+
+def _set_config(key, value):
+    row = AppConfig.query.get(key)
+    if row:
+        row.value = str(value)
+        row.updated_at = datetime.now(timezone.utc)
+    else:
+        row = AppConfig(key=key, value=str(value))
+        db.session.add(row)
+    db.session.commit()
+
+
+# ── Dashboard stats ────────────────────────────────────────────────────────────
+
+@admin_bp.route('/api/admin/stats')
+def admin_stats():
+    _, err = _require_admin()
+    if err: return err
+
+    total_users   = User.query.count()
+    pro_users     = Subscription.query.filter(
+        Subscription.plan == 'pro',
+        Subscription.status.in_(['active', 'trial', 'lifetime'])
+    ).count()
+    free_users    = total_users - pro_users
+    trial_users   = Subscription.query.filter_by(status='trial').count()
+    expired_users = Subscription.query.filter_by(status='expired').count()
+    banned_users  = Subscription.query.filter_by(status='banned').count()
+
+    week_ago    = datetime.now(timezone.utc) - timedelta(days=7)
+    today_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    new_week  = User.query.filter(User.created_at >= week_ago).count()
+    new_today = User.query.filter(User.created_at >= today_start).count()
+
+    plan_price  = float(os.environ.get('PLAN_PRICE', '12.90'))
+    active_paid = Subscription.query.filter_by(plan='pro', status='active').count()
+    mrr         = round(active_paid * plan_price, 2)
+    push_count  = User.query.filter(User.push_token != None, User.push_token != '').count()
+
+    return jsonify({
+        'total_users':   total_users,
+        'pro_users':     pro_users,
+        'free_users':    free_users,
+        'trial_users':   trial_users,
+        'expired_users': expired_users,
+        'banned_users':  banned_users,
+        'new_today':     new_today,
+        'new_week':      new_week,
+        'mrr':           mrr,
+        'plan_price':    plan_price,
+        'push_tokens':   push_count,
+    })
+
+
+# ── Crescimento ────────────────────────────────────────────────────────────────
+
+@admin_bp.route('/api/admin/growth')
+def admin_growth():
+    _, err = _require_admin()
+    if err: return err
+
+    days   = int(request.args.get('days', 30))
+    result = []
+    for i in range(days - 1, -1, -1):
+        d       = date.today() - timedelta(days=i)
+        d_start = datetime(d.year, d.month, d.day, 0, 0, 0, tzinfo=timezone.utc)
+        d_end   = datetime(d.year, d.month, d.day, 23, 59, 59, tzinfo=timezone.utc)
+        count   = User.query.filter(User.created_at >= d_start, User.created_at <= d_end).count()
+        result.append({'date': d.isoformat(), 'count': count})
+    return jsonify(result)
+
+
+# ── Usuários ───────────────────────────────────────────────────────────────────
+
+@admin_bp.route('/api/admin/users')
+def admin_list_users():
+    _, err = _require_admin()
+    if err: return err
+
+    page     = int(request.args.get('page', 1))
+    per_page = int(request.args.get('per_page', 25))
+    search   = request.args.get('search', '').strip()
+    status_f = request.args.get('status', '')
+    plan_f   = request.args.get('plan', '')
+
+    query = User.query.outerjoin(Subscription)
+    mp_id_f  = request.args.get('mp_id', '').strip()
+    if search:
+        query = query.filter(db.or_(User.email.ilike(f'%{search}%'), User.name.ilike(f'%{search}%')))
+    if mp_id_f:
+        query = query.filter(Subscription.mp_subscription_id.ilike(f'%{mp_id_f}%'))
+    if status_f:
+        query = query.filter(Subscription.status == status_f)
+    if plan_f:
+        query = query.filter(Subscription.plan == plan_f)
+
+    query = query.order_by(User.created_at.desc())
+    total = query.count()
+    users = query.offset((page - 1) * per_page).limit(per_page).all()
+
+    result = []
+    for u in users:
+        sub = u.subscription
+        result.append({
+            'id': u.id, 'public_id': u.public_id, 'email': u.email,
+            'name': u.name, 'is_admin': u.is_admin, 'push_token': bool(u.push_token),
+            'created_at': u.created_at.isoformat() if u.created_at else None,
+            'subscription': {
+                'plan':       sub.plan       if sub else 'free',
+                'status':     sub.status     if sub else 'free',
+                'expires_at': sub.expiry_date.isoformat() if sub and sub.expiry_date else None,
+                'mp_id':      sub.mp_subscription_id if sub else None,
+            }
+        })
+
+    return jsonify({'users': result, 'total': total, 'page': page, 'pages': max(1, (total + per_page - 1) // per_page)})
+
+
+@admin_bp.route('/api/admin/users/<int:uid>')
+def admin_user_detail(uid):
+    _, err = _require_admin()
+    if err: return err
+
+    u = User.query.get(uid)
+    if not u: return jsonify({'error': 'Usuário não encontrado'}), 404
+
+    sub = u.subscription
+    return jsonify({
+        'id': u.id, 'public_id': u.public_id, 'email': u.email,
+        'name': u.name, 'is_admin': u.is_admin, 'push_token': bool(u.push_token),
+        'created_at': u.created_at.isoformat() if u.created_at else None,
+        'subscription': {
+            'plan': sub.plan if sub else 'free', 'status': sub.status if sub else 'free',
+            'expires_at': sub.expiry_date.isoformat() if sub and sub.expiry_date else None,
+            'mp_id': sub.mp_subscription_id if sub else None,
+            'mp_email': sub.mp_payer_email if sub else None,
+        },
+        'stats': {
+            'entries': Entry.query.filter_by(user_id=uid).count(),
+            'gastos':  Gasto.query.filter_by(user_id=uid).count(),
+        }
+    })
+
+
+# ── Editar assinatura ──────────────────────────────────────────────────────────
+
+@admin_bp.route('/api/admin/users/<int:uid>/subscription', methods=['PUT'])
+def admin_edit_subscription(uid):
+    admin, err = _require_admin()
+    if err: return err
+
+    data   = request.get_json() or {}
+    action = data.get('action')
+    target = User.query.get(uid)
+    if not target: return jsonify({'error': 'Usuário não encontrado'}), 404
+
+    sub = target.subscription
+    if not sub:
+        sub = Subscription(user_id=target.id, plan='free', status='free')
+        db.session.add(sub)
+
+    today     = date.today()
+    plan_days = int(os.environ.get('PLAN_DAYS', '30'))
+
+    if action == 'activate_pro':
+        days = int(data.get('days', plan_days))
+        base = sub.expiry_date if (sub.expiry_date and sub.expiry_date.date() > today) else datetime.now(timezone.utc)
+        sub.plan = 'pro'; sub.status = 'active'; sub.expiry_date = base + timedelta(days=days)
+        detail = f'PRO {days}d → {target.email}'
+    elif action == 'activate_lifetime':
+        sub.plan = 'pro'; sub.status = 'lifetime'; sub.expiry_date = None
+        detail = f'Lifetime → {target.email}'
+    elif action == 'activate_trial':
+        days = int(data.get('days', 7))
+        sub.plan = 'pro'; sub.status = 'trial'; sub.expiry_date = datetime.now(timezone.utc) + timedelta(days=days)
+        detail = f'Trial {days}d → {target.email}'
+    elif action == 'add_days':
+        days = int(data.get('days', plan_days))
+        base = sub.expiry_date if (sub.expiry_date and sub.expiry_date.date() > today) else datetime.now(timezone.utc)
+        sub.plan = 'pro'; sub.status = 'active'; sub.expiry_date = base + timedelta(days=days)
+        detail = f'+{days}d → {target.email}'
+    elif action == 'revoke':
+        sub.plan = 'free'; sub.status = 'free'; sub.expiry_date = None
+        detail = f'Revogado → {target.email}'
+    else:
+        return jsonify({'error': 'Ação inválida'}), 400
+
+    db.session.commit()
+    _log(admin, action, target_id=uid, detail=detail)
+    return jsonify({'ok': True, 'subscription': {
+        'plan': sub.plan, 'status': sub.status,
+        'expires_at': sub.expiry_date.isoformat() if sub.expiry_date else None,
+    }})
+
+
+# ── Ban / Delete ───────────────────────────────────────────────────────────────
+
+@admin_bp.route('/api/admin/users/<int:uid>/ban', methods=['POST'])
+def admin_ban_user(uid):
+    admin, err = _require_admin()
+    if err: return err
+
+    target = User.query.get(uid)
+    if not target: return jsonify({'error': 'Usuário não encontrado'}), 404
+    if target.is_admin: return jsonify({'error': 'Não é possível banir um admin'}), 400
+
+    action = (request.get_json() or {}).get('action', 'ban')
+    sub = target.subscription
+    if not sub:
+        sub = Subscription(user_id=target.id, plan='free', status='free')
+        db.session.add(sub)
+
+    if action == 'ban':
+        sub.plan = 'free'; sub.status = 'banned'
+        detail = f'Banido: {target.email}'
+    else:
+        sub.plan = 'free'; sub.status = 'free'
+        detail = f'Desbanido: {target.email}'
+
+    db.session.commit()
+    _log(admin, action, target_id=uid, detail=detail)
+    return jsonify({'ok': True, 'status': sub.status})
+
+
+@admin_bp.route('/api/admin/users/<int:uid>', methods=['DELETE'])
+def admin_delete_user(uid):
+    admin, err = _require_admin()
+    if err: return err
+
+    target = User.query.get(uid)
+    if not target: return jsonify({'error': 'Usuário não encontrado'}), 404
+    if target.is_admin: return jsonify({'error': 'Não é possível deletar um admin'}), 400
+
+    email = target.email
+    db.session.delete(target)
+    db.session.commit()
+    _log(admin, 'delete', target_id=uid, detail=f'Deletado: {email}')
+    return jsonify({'ok': True})
+
+
+# ── Impersonar ────────────────────────────────────────────────────────────────
+
+@admin_bp.route('/api/admin/users/<int:uid>/impersonate', methods=['POST'])
+def admin_impersonate(uid):
+    admin, err = _require_admin()
+    if err: return err
+
+    target = User.query.get(uid)
+    if not target: return jsonify({'error': 'Usuário não encontrado'}), 404
+
+    secret  = os.environ.get('JWT_SECRET_KEY', 'dev-only-jwt-not-for-production')
+    payload = {
+        'user_id': target.id,
+        'impersonated_by': admin.id,
+        'exp': datetime.now(timezone.utc) + timedelta(minutes=15),
+        'iat': datetime.now(timezone.utc),
+    }
+    token = pyjwt.encode(payload, secret, algorithm='HS256')
+    _log(admin, 'impersonate', target_id=uid, detail=f'Impersonou {target.email}')
+    return jsonify({
+        'ok': True, 'token': token, 'expires_in': '15 minutos',
+        'user': {'id': target.id, 'email': target.email, 'name': target.name},
+    })
+
+
+# ── Push notifications ────────────────────────────────────────────────────────
+
+@admin_bp.route('/api/me/push-token', methods=['POST'])
+def save_push_token():
+    """Chamado pelo app ao abrir para registrar o Expo push token."""
+    auth = request.headers.get('Authorization', '')
+    if not auth.startswith('Bearer '):
+        return jsonify({'error': 'Não autenticado'}), 401
+    try:
+        secret  = os.environ.get('JWT_SECRET_KEY', 'dev-only-jwt-not-for-production')
+        payload = pyjwt.decode(auth.split(' ', 1)[1], secret, algorithms=['HS256'])
+        uid     = payload['user_id']
+    except Exception:
+        return jsonify({'error': 'Token inválido'}), 401
+
+    user = User.query.get(uid)
+    if not user: return jsonify({'error': 'Usuário não encontrado'}), 404
+
+    token = (request.get_json() or {}).get('token', '').strip()
+    if token:
+        user.push_token = token
+        db.session.commit()
+    return jsonify({'ok': True})
+
+
+@admin_bp.route('/api/admin/push/stats')
+def admin_push_stats():
+    _, err = _require_admin()
+    if err: return err
+
+    total = User.query.filter(User.push_token != None, User.push_token != '').count()
+    pro   = db.session.query(User).join(Subscription).filter(
+        User.push_token != None, User.push_token != '',
+        Subscription.plan == 'pro',
+        Subscription.status.in_(['active', 'trial', 'lifetime'])
+    ).count()
+    return jsonify({'total': total, 'pro': pro, 'free': total - pro})
+
+
+@admin_bp.route('/api/admin/push/send', methods=['POST'])
+def admin_push_send():
+    admin, err = _require_admin()
+    if err: return err
+
+    data    = request.get_json() or {}
+    title   = data.get('title', '').strip()
+    body    = data.get('body', '').strip()
+    segment = data.get('segment', 'all')
+    token   = data.get('expo_token', '').strip()
+
+    if not title or not body:
+        return jsonify({'error': 'Título e mensagem são obrigatórios'}), 400
+
+    tokens = []
+    if token:
+        tokens = [token]
+    else:
+        q = User.query.filter(User.push_token != None, User.push_token != '')
+        if segment == 'pro':
+            q = q.join(Subscription).filter(
+                Subscription.plan == 'pro',
+                Subscription.status.in_(['active', 'trial', 'lifetime'])
+            )
+        elif segment == 'free':
+            q = q.outerjoin(Subscription).filter(
+                db.or_(Subscription.plan == 'free', Subscription.plan == None)
+            )
+        tokens = [u.push_token for u in q.all() if u.push_token]
+
+    if not tokens:
+        return jsonify({'ok': True, 'sent': 0, 'note': 'Nenhum token encontrado para este segmento.'})
+
+    sent = 0
+    errors = []
+    for i in range(0, len(tokens), 100):
+        batch    = tokens[i:i + 100]
+        messages = [{'to': t, 'title': title, 'body': body, 'sound': 'default'} for t in batch]
+        try:
+            req = urllib.request.Request(
+                'https://exp.host/--/api/v2/push/send',
+                data=json.dumps(messages).encode(),
+                headers={'Content-Type': 'application/json', 'Accept': 'application/json'},
+                method='POST'
+            )
+            with urllib.request.urlopen(req, timeout=15):
+                sent += len(batch)
+        except Exception as e:
+            errors.append(str(e))
+
+    _log(admin, 'push_sent', detail=f'"{title}" seg={segment} sent={sent}')
+    return jsonify({'ok': True, 'sent': sent, 'total_tokens': len(tokens), 'errors': errors})
+
+
+# ── Config & Manutenção ───────────────────────────────────────────────────────
+
+@admin_bp.route('/api/admin/config', methods=['GET'])
+def admin_get_config():
+    _, err = _require_admin()
+    if err: return err
+
+    return jsonify({
+        'app_version':       _get_config('app_version',  os.environ.get('APP_VERSION', '1.0.0')),
+        'min_version':       _get_config('min_version',  os.environ.get('MIN_VERSION', '1.0.0')),
+        'maintenance_mode':  _get_config('maintenance_mode', 'false').lower() == 'true',
+        'maintenance_msg':   _get_config('maintenance_msg', 'App em manutenção. Voltamos em breve! 🔧'),
+        'maintenance_eta':   _get_config('maintenance_eta', ''),
+        'trial_days':        int(os.environ.get('TRIAL_DAYS', '7')),
+        'plan_price':        float(os.environ.get('PLAN_PRICE', '12.90')),
+        'plan_days':         int(os.environ.get('PLAN_DAYS', '30')),
+        'app_url':           os.environ.get('APP_URL', ''),
+        'mp_sandbox':        os.environ.get('MP_SANDBOX', 'false').lower() == 'true',
+        'mp_configured':     bool(os.environ.get('MP_ACCESS_TOKEN', '')),
+        'resend_configured': bool(os.environ.get('RESEND_API_KEY', '')),
+    })
+
+
+@admin_bp.route('/api/admin/config', methods=['PUT'])
+def admin_set_config():
+    admin, err = _require_admin()
+    if err: return err
+
+    data    = request.get_json() or {}
+    allowed = ['app_version', 'min_version', 'maintenance_mode', 'maintenance_msg', 'maintenance_eta']
+    changed = []
+    for key in allowed:
+        if key in data:
+            _set_config(key, data[key])
+            changed.append(key)
+
+    if changed:
+        action = 'maintenance_on' if data.get('maintenance_mode') == 'true' else \
+                 'maintenance_off' if data.get('maintenance_mode') == 'false' else 'config_update'
+        _log(admin, action, detail=f'Atualizou: {", ".join(changed)}')
+
+    return jsonify({'ok': True, 'updated': changed})
+
+
+@admin_bp.route('/api/app/status')
+def app_status():
+    """Rota pública — app chama ao iniciar para checar manutenção e versão."""
+    maintenance = _get_config('maintenance_mode', 'false').lower() == 'true'
+    return jsonify({
+        'maintenance':     maintenance,
+        'maintenance_msg': _get_config('maintenance_msg', '') if maintenance else '',
+        'maintenance_eta': _get_config('maintenance_eta', '') if maintenance else '',
+        'min_version':     _get_config('min_version', os.environ.get('MIN_VERSION', '1.0.0')),
+        'current_version': _get_config('app_version',  os.environ.get('APP_VERSION', '1.0.0')),
+    })
+
+
+# ── Logs de atividade ─────────────────────────────────────────────────────────
+
+@admin_bp.route('/api/admin/logs')
+def admin_get_logs():
+    _, err = _require_admin()
+    if err: return err
+
+    page     = int(request.args.get('page', 1))
+    per_page = int(request.args.get('per_page', 30))
+    action_f = request.args.get('action', '')
+
+    query = AdminLog.query
+    if action_f:
+        query = query.filter(AdminLog.action == action_f)
+    query = query.order_by(AdminLog.created_at.desc())
+    total = query.count()
+    logs  = query.offset((page - 1) * per_page).limit(per_page).all()
+
+    result = []
+    for log in logs:
+        admin_user  = User.query.get(log.admin_id)
+        target_user = User.query.get(log.target_id) if log.target_id else None
+        d = log.to_dict()
+        d['admin_email']  = admin_user.email  if admin_user  else '?'
+        d['target_email'] = target_user.email if target_user else None
+        result.append(d)
+
+    return jsonify({'logs': result, 'total': total, 'page': page,
+                    'pages': max(1, (total + per_page - 1) // per_page)})
+
+
+@admin_bp.route('/api/admin/logs/stats')
+def admin_logs_stats():
+    _, err = _require_admin()
+    if err: return err
+
+    today_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    month_start = datetime.now(timezone.utc).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+
+    return jsonify({
+        'actions_today': AdminLog.query.filter(AdminLog.created_at >= today_start).count(),
+        'bans_month':    AdminLog.query.filter(AdminLog.action == 'ban', AdminLog.created_at >= month_start).count(),
+        'plans_month':   AdminLog.query.filter(
+            AdminLog.action.in_(['activate_pro', 'activate_lifetime', 'activate_trial', 'add_days']),
+            AdminLog.created_at >= month_start
+        ).count(),
+    })
+
+
+# ── Device Trials ─────────────────────────────────────────────────────────────
+
+@admin_bp.route('/api/admin/device-trials')
+def admin_device_trials():
+    _, err = _require_admin()
+    if err: return err
+
+    total  = DeviceTrial.query.count()
+    recent = DeviceTrial.query.order_by(DeviceTrial.used_at.desc()).limit(20).all()
+    return jsonify({
+        'total': total,
+        'recent': [{
+            'device_id': d.device_id[:16] + '...',
+            'user_id':   d.user_id,
+            'used_at':   d.used_at.isoformat() if d.used_at else None,
+        } for d in recent]
+    })
+
+
+# ── Deploy via GitHub Actions ─────────────────────────────────────────────────
+
+@admin_bp.route('/api/admin/deploy', methods=['POST'])
+def admin_deploy():
+    admin, err = _require_admin()
+    if err: return err
+
+    data    = request.get_json() or {}
+    message = data.get('message', 'Atualização via painel admin').strip()
+    branch  = data.get('branch', 'production').strip()
+
+    github_token = os.environ.get('GITHUB_ACTIONS_TOKEN', '')
+    github_repo  = os.environ.get('GITHUB_REPO', 'mateuspserra/frontend')
+
+    if not github_token:
+        return jsonify({'error': 'GITHUB_ACTIONS_TOKEN não configurado no Railway.'}), 500
+
+    try:
+        payload = json.dumps({
+            'ref': 'main',
+            'inputs': {
+                'message': message,
+                'branch':  branch,
+            }
+        }).encode()
+
+        req = urllib.request.Request(
+            f'https://api.github.com/repos/{github_repo}/actions/workflows/eas-update.yml/dispatches',
+            data=payload,
+            headers={
+                'Authorization': f'Bearer {github_token}',
+                'Accept':        'application/vnd.github+json',
+                'Content-Type':  'application/json',
+                'X-GitHub-Api-Version': '2022-11-28',
+            },
+            method='POST'
+        )
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            status = resp.status
+
+        _log(admin, 'deploy', detail=f'Deploy disparado: "{message}" → branch={branch}')
+        return jsonify({'ok': True, 'message': message, 'branch': branch, 'github_status': status})
+
+    except urllib.error.HTTPError as e:
+        body = e.read().decode()
+        return jsonify({'error': f'GitHub API erro {e.code}: {body}'}), 500
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+
+@admin_bp.route('/api/admin/deploy/status')
+def admin_deploy_status():
+    _, err = _require_admin()
+    if err: return err
+
+    github_token = os.environ.get('GITHUB_ACTIONS_TOKEN', '')
+    github_repo  = os.environ.get('GITHUB_REPO', 'mateuspserra/frontend')
+
+    if not github_token:
+        return jsonify({'error': 'GITHUB_ACTIONS_TOKEN não configurado.'}), 500
+
+    try:
+        req = urllib.request.Request(
+            f'https://api.github.com/repos/{github_repo}/actions/workflows/eas-update.yml/runs?per_page=5',
+            headers={
+                'Authorization': f'Bearer {github_token}',
+                'Accept': 'application/vnd.github+json',
+                'X-GitHub-Api-Version': '2022-11-28',
+            }
+        )
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            result = json.loads(resp.read())
+
+        runs = [{
+            'id':         r['id'],
+            'status':     r['status'],
+            'conclusion': r['conclusion'],
+            'message':    r['display_title'],
+            'created_at': r['created_at'],
+            'url':        r['html_url'],
+        } for r in result.get('workflow_runs', [])]
+
+        return jsonify({'ok': True, 'runs': runs})
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+
+# ── Build APK via GitHub Actions + Expo API ────────────────────────────────────
+
+@admin_bp.route('/api/admin/build', methods=['POST'])
+def admin_build():
+    admin, err = _require_admin()
+    if err: return err
+
+    data    = request.get_json() or {}
+    profile = data.get('profile', 'apk').strip()
+
+    github_token = os.environ.get('GITHUB_ACTIONS_TOKEN', '')
+    github_repo  = os.environ.get('GITHUB_REPO', 'mateuspserra/frontend')
+
+    if not github_token:
+        return jsonify({'error': 'GITHUB_ACTIONS_TOKEN não configurado no Railway.'}), 500
+
+    try:
+        payload = json.dumps({
+            'ref': 'main',
+            'inputs': { 'profile': profile }
+        }).encode()
+
+        req = urllib.request.Request(
+            f'https://api.github.com/repos/{github_repo}/actions/workflows/eas-build.yml/dispatches',
+            data=payload,
+            headers={
+                'Authorization': f'Bearer {github_token}',
+                'Accept':        'application/vnd.github+json',
+                'Content-Type':  'application/json',
+                'X-GitHub-Api-Version': '2022-11-28',
+            },
+            method='POST'
+        )
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            status = resp.status
+
+        _log(admin, 'build', detail=f'Build APK disparado: profile={profile}')
+        return jsonify({'ok': True, 'profile': profile, 'github_status': status})
+
+    except urllib.error.HTTPError as e:
+        body = e.read().decode()
+        return jsonify({'error': f'GitHub API erro {e.code}: {body}'}), 500
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+
+@admin_bp.route('/api/admin/build/status')
+def admin_build_status():
+    """Retorna as builds recentes via GitHub Actions workflow runs."""
+    _, err = _require_admin()
+    if err: return err
+
+    github_token = os.environ.get('GITHUB_ACTIONS_TOKEN', '')
+    github_repo  = os.environ.get('GITHUB_REPO', 'mateuspserra/frontend')
+
+    if not github_token:
+        return jsonify({'error': 'GITHUB_ACTIONS_TOKEN não configurado no Railway.'}), 500
+
+    try:
+        # Busca runs do workflow eas-build.yml
+        req = urllib.request.Request(
+            f'https://api.github.com/repos/{github_repo}/actions/workflows/eas-build.yml/runs?per_page=5',
+            headers={
+                'Authorization': f'Bearer {github_token}',
+                'Accept': 'application/vnd.github+json',
+                'X-GitHub-Api-Version': '2022-11-28',
+            }
+        )
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            result = json.loads(resp.read())
+
+        builds = []
+        for r in result.get('workflow_runs', []):
+            run_id = r['id']
+            status = r['status']      # queued, in_progress, completed
+            conclusion = r.get('conclusion')  # success, failure, cancelled
+
+            # Mapear para status amigável
+            if status == 'completed' and conclusion == 'success':
+                build_status = 'finished'
+            elif status == 'in_progress':
+                build_status = 'in-progress'
+            elif status == 'queued':
+                build_status = 'in-queue'
+            elif status == 'completed' and conclusion == 'failure':
+                build_status = 'errored'
+            elif status == 'completed' and conclusion == 'cancelled':
+                build_status = 'cancelled'
+            else:
+                build_status = status
+
+            # Buscar artifacts se a build concluiu com sucesso
+            download_url = None
+            if build_status == 'finished':
+                try:
+                    art_req = urllib.request.Request(
+                        f'https://api.github.com/repos/{github_repo}/actions/runs/{run_id}/artifacts',
+                        headers={
+                            'Authorization': f'Bearer {github_token}',
+                            'Accept': 'application/vnd.github+json',
+                            'X-GitHub-Api-Version': '2022-11-28',
+                        }
+                    )
+                    with urllib.request.urlopen(art_req, timeout=15) as art_resp:
+                        art_result = json.loads(art_resp.read())
+                    artifacts = art_result.get('artifacts', [])
+                    if artifacts:
+                        # URL de download do primeiro artifact
+                        download_url = artifacts[0].get('archive_download_url')
+                except Exception:
+                    pass
+
+            builds.append({
+                'id':           str(run_id),
+                'status':       build_status,
+                'created_at':   r.get('created_at'),
+                'completed_at': r.get('updated_at'),
+                'download_url': download_url,
+                'expires_at':   None,
+                'url':          r.get('html_url'),
+            })
+
+        return jsonify({'ok': True, 'builds': builds})
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+
+# ── Waitlist Admin ──────────────────────────────────────────────────────────────
+@admin_bp.route('/api/admin/waitlist')
+def admin_waitlist():
+    admin, err = _require_admin()
+    if err: return err
+
+    page     = int(request.args.get('page', 1))
+    per_page = int(request.args.get('per_page', 50))
+    search   = request.args.get('search', '').strip()
+
+    q = Waitlist.query
+    if search:
+        like = f'%{search}%'
+        q = q.filter(
+            db.or_(Waitlist.name.ilike(like), Waitlist.email.ilike(like), Waitlist.platform.ilike(like))
+        )
+
+    total   = q.count()
+    entries = q.order_by(Waitlist.created_at.desc()).offset((page-1)*per_page).limit(per_page).all()
+
+    return jsonify({
+        'ok':      True,
+        'total':   total,
+        'page':    page,
+        'entries': [e.to_dict() for e in entries],
+    })
+
+
+@admin_bp.route('/api/admin/waitlist/export')
+def admin_waitlist_export():
+    admin, err = _require_admin()
+    if err: return err
+
+    entries = Waitlist.query.order_by(Waitlist.created_at.asc()).all()
+
+    lines = ['id,nome,email,plataforma,data']
+    for e in entries:
+        dt = e.created_at.strftime('%d/%m/%Y %H:%M') if e.created_at else ''
+        lines.append(f'{e.id},"{e.name}","{e.email}","{e.platform}","{dt}"')
+
+    csv = '
+'.join(lines)
+    from flask import Response
+    return Response(
+        csv,
+        mimetype='text/csv',
+        headers={'Content-Disposition': 'attachment; filename=waitlist.csv'}
+    )
+
+
+@admin_bp.route('/api/admin/waitlist/<int:wid>', methods=['DELETE'])
+def admin_waitlist_delete(wid):
+    admin, err = _require_admin()
+    if err: return err
+
+    entry = Waitlist.query.get_or_404(wid)
+    db.session.delete(entry)
+    db.session.commit()
+    _log(admin, 'delete', detail=f'Waitlist removido: {entry.email}')
+    return jsonify({'ok': True})

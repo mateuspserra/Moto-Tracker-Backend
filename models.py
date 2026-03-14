@@ -79,7 +79,6 @@ class Part(db.Model):
     last_troca_date = db.Column(db.String(10), default='')
     note            = db.Column(db.String(300), default='')
     created_at      = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
-    logs = db.relationship('MaintenanceLog', backref='part', lazy=True, cascade='all, delete-orphan', foreign_keys='MaintenanceLog.part_id')
 
     def to_dict(self):
         return {
@@ -225,3 +224,25 @@ class AppConfig(db.Model):
 
     def to_dict(self):
         return {'key': self.key, 'value': self.value}
+
+
+class Waitlist(db.Model):
+    """Lista de espera do app."""
+    __tablename__ = 'waitlist'
+
+    id         = db.Column(db.Integer, primary_key=True)
+    name       = db.Column(db.String(120), nullable=False)
+    email      = db.Column(db.String(180), unique=True, nullable=False)
+    platform   = db.Column(db.String(80), default='')   # iFood, Uber, Rappi, etc
+    ip         = db.Column(db.String(60), default='')
+    created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
+
+    def to_dict(self):
+        return {
+            'id':         self.id,
+            'name':       self.name,
+            'email':      self.email,
+            'platform':   self.platform,
+            'ip':         self.ip,
+            'created_at': self.created_at.isoformat() if self.created_at else None,
+        }

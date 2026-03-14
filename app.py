@@ -6,7 +6,7 @@ Autenticação via JWT. Sem sessão web, sem templates.
 import os
 from flask import Flask, jsonify, request, g
 from flask_cors import CORS
-from models import db, User
+from models import db, User, Waitlist
 
 app = Flask(__name__)
 
@@ -170,6 +170,32 @@ def user_response(user):
     }
 
 # ── Auth endpoints ─────────────────────────────────────────────────────────────
+
+
+@app.route('/api/migrate-v2')
+def migrate_v2():
+    results = []
+    try:
+        from sqlalchemy import text
+        with db.engine.connect() as conn:
+            sqls = [
+                "ALTER TABLE users ADD COLUMN IF NOT EXISTS push_token VARCHAR(200)",
+                "CREATE TABLE IF NOT EXISTS admin_logs (id SERIAL PRIMARY KEY, admin_id INTEGER REFERENCES users(id) ON DELETE SET NULL, action VARCHAR(60) NOT NULL, target_id INTEGER, detail VARCHAR(400) DEFAULT \'\', ip VARCHAR(60) DEFAULT \'\', created_at TIMESTAMP DEFAULT NOW())",
+                "CREATE TABLE IF NOT EXISTS app_config (key VARCHAR(80) PRIMARY KEY, value TEXT DEFAULT \'\', updated_at TIMESTAMP DEFAULT NOW())",
+                "INSERT INTO app_config (key,value) VALUES (\'maintenance_mode\',\'false\') ON CONFLICT (key) DO NOTHING",
+                "INSERT INTO app_config (key,value) VALUES (\'app_version\',\'1.0.0\') ON CONFLICT (key) DO NOTHING",
+                "INSERT INTO app_config (key,value) VALUES (\'min_version\',\'1.0.0\') ON CONFLICT (key) DO NOTHING",
+            ]
+            for sql in sqls:
+                try:
+                    conn.execute(text(sql))
+                    results.append({'sql': sql[:50], 'ok': True})
+                except Exception as e:
+                    results.append({'sql': sql[:50], 'ok': False, 'err': str(e)})
+            conn.commit()
+        return jsonify({'ok': True, 'results': results})
+    except Exception as e:
+        return jsonify({'ok': False, 'error': str(e)}), 500
 
 @app.route('/api/health')
 def health():
@@ -552,6 +578,36 @@ def _start_expiry_job():
 
 _expiry_thread = threading.Thread(target=_start_expiry_job, daemon=True)
 _expiry_thread.start()
+
+# ── Lista de Espera ─────────────────────────────────────────────────────────────
+@app.route('/api/waitlist/count')
+def waitlist_count():
+    count = Waitlist.query.count()
+    return jsonify({'count': count})
+
+@app.route('/api/waitlist', methods=['POST'])
+def waitlist_signup():
+    data     = request.get_json() or {}
+    name     = (data.get('name') or '').strip()
+    email    = (data.get('email') or '').strip().lower()
+    platform = (data.get('platform') or '').strip()
+
+    if not name or not email:
+        return jsonify({'error': 'Nome e email sao obrigatorios.'}), 400
+
+    if Waitlist.query.filter_by(email=email).first():
+        return jsonify({'error': 'Este email ja esta na lista.'}), 409
+
+    entry = Waitlist(
+        name=name,
+        email=email,
+        platform=platform,
+        ip=request.headers.get('X-Forwarded-For', request.remote_addr or '').split(',')[0].strip()
+    )
+    db.session.add(entry)
+    db.session.commit()
+    return jsonify({'ok': True, 'message': 'Cadastro realizado com sucesso!'}), 201
+
 
 if __name__ == '__main__':
     app.run(debug=True, host='0.0.0.0', port=int(os.environ.get('PORT', 5000)))
