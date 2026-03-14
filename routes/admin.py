@@ -5,10 +5,12 @@ Features: stats, users, subscriptions, ban, delete, push, config, logs, imperson
 """
 
 import os
+import io
+import csv
 import json
 import urllib.request
 from datetime import datetime, timezone, date, timedelta
-from flask import Blueprint, jsonify, request, current_app
+from flask import Blueprint, jsonify, request, current_app, Response, stream_with_context
 from models import db, User, Subscription, Entry, Gasto, DeviceTrial, AdminLog, AppConfig
 import jwt as pyjwt
 
@@ -718,3 +720,84 @@ def admin_build_status():
         return jsonify({'ok': True, 'builds': builds})
     except Exception as e:
         return jsonify({'error': str(e)}), 500
+
+
+# ── Export CSV Streaming ────────────────────────────────────────────────────────
+# Gera e envia o CSV direto do servidor em chunks — sem carregar tudo na memória.
+@admin_bp.route('/api/admin/export/users')
+def admin_export_users_csv():
+    admin, err = _require_admin()
+    if err: return err
+
+    import io, csv
+    from flask import stream_with_context, Response
+
+    search   = request.args.get('search', '').strip()
+    status_f = request.args.get('status', '').strip()
+    mp_id_f  = request.args.get('mp_id', '').strip()
+
+    @stream_with_context
+    def generate():
+        output = io.StringIO()
+        writer = csv.writer(output, quoting=csv.QUOTE_ALL)
+        writer.writerow(['ID','Email','Nome','Plano','Status','Expira','Cadastro','Push Token','MP ID','MP Email'])
+        yield output.getvalue(); output.truncate(0); output.seek(0)
+
+        q = User.query.outerjoin(Subscription)
+        if search:
+            q = q.filter(db.or_(User.email.ilike(f'%{search}%'), User.name.ilike(f'%{search}%')))
+        if status_f:
+            q = q.filter(Subscription.status == status_f)
+        if mp_id_f:
+            q = q.filter(Subscription.mp_subscription_id.ilike(f'%{mp_id_f}%'))
+        q = q.order_by(User.created_at.desc())
+
+        for u in q.yield_per(200):
+            sub = u.subscription
+            writer.writerow([
+                u.public_id, u.email, u.name or '',
+                sub.plan if sub else 'free',
+                sub.status if sub else 'free',
+                sub.expiry_date.strftime('%d/%m/%Y') if sub and sub.expiry_date else '',
+                u.created_at.strftime('%d/%m/%Y') if u.created_at else '',
+                'Sim' if u.push_token else 'Nao',
+                sub.mp_subscription_id or '' if sub else '',
+                sub.mp_payer_email or '' if sub else '',
+            ])
+            yield output.getvalue(); output.truncate(0); output.seek(0)
+
+    _log(admin, 'export_csv', detail=f'Exportou CSV (status={status_f}, search={search})')
+    fname = f'usuarios_{datetime.now().strftime("%Y%m%d_%H%M%S")}.csv'
+    return Response(generate(), mimetype='text/csv; charset=utf-8',
+        headers={'Content-Disposition': f'attachment; filename={fname}', 'X-Accel-Buffering': 'no'})
+
+
+# ── Criar índices de performance ──────────────────────────────────────────────
+@admin_bp.route('/api/admin/create-indexes', methods=['POST'])
+def admin_create_indexes():
+    admin, err = _require_admin()
+    if err: return err
+    from sqlalchemy import text
+    indexes = [
+        "CREATE INDEX IF NOT EXISTS idx_sub_status ON subscriptions (status)",
+        "CREATE INDEX IF NOT EXISTS idx_sub_plan_status ON subscriptions (plan, status)",
+        "CREATE INDEX IF NOT EXISTS idx_user_created_at ON users (created_at DESC)",
+        "CREATE INDEX IF NOT EXISTS idx_user_email ON users (email)",
+        "CREATE INDEX IF NOT EXISTS idx_entry_user_date ON entries (user_id, date)",
+        "CREATE INDEX IF NOT EXISTS idx_gasto_user_date ON gastos (user_id, date)",
+        "CREATE INDEX IF NOT EXISTS idx_adminlog_created ON admin_logs (created_at DESC)",
+    ]
+    results = []
+    try:
+        with db.engine.connect() as conn:
+            for sql in indexes:
+                try:
+                    conn.execute(text(sql))
+                    results.append({'ok': True, 'sql': sql[sql.find('idx'):sql.find(' ON')]})
+                except Exception as e:
+                    results.append({'ok': False, 'err': str(e)})
+            conn.commit()
+        _log(admin, 'create_indexes', detail=f'{len(indexes)} indices criados/verificados')
+        return jsonify({'ok': True, 'results': results})
+    except Exception as e:
+        return jsonify({'ok': False, 'error': str(e)}), 500
