@@ -122,19 +122,39 @@ def admin_stats():
         except Exception:
             pass
 
+    conversion_rate = 0
+    if (active_paid + trial_users) > 0:
+        conversion_rate = round((active_paid / (active_paid + trial_users)) * 100, 1)
+
+    churn_rate = 0
+    if (active_paid + expired_users) > 0:
+        churn_rate = round((expired_users / (active_paid + expired_users)) * 100, 1)
+
+    try:
+        import redis
+        broker_url = os.environ.get('REDIS_URL', 'redis://localhost:6379/0')
+        r = redis.from_url(broker_url, socket_timeout=1)
+        r.ping()
+        redis_status = 'online'
+    except Exception:
+        redis_status = 'offline'
+
     return jsonify({
-        'total_users':    total_users,
-        'pro_users':      pro_users,
-        'free_users':     free_users,
-        'trial_users':    trial_users,
-        'expired_users':  expired_users,
-        'banned_users':   banned_users,
-        'new_today':      new_today,
-        'new_week':       new_week,
-        'mrr':            mrr,
-        'plan_price':     plan_price,
-        'push_tokens':    push_count,
-        'waitlist_total': waitlist_total,
+        'total_users':     total_users,
+        'pro_users':       pro_users,
+        'free_users':      free_users,
+        'trial_users':     trial_users,
+        'expired_users':   expired_users,
+        'banned_users':    banned_users,
+        'new_today':       new_today,
+        'new_week':        new_week,
+        'mrr':             mrr,
+        'plan_price':      plan_price,
+        'push_tokens':     push_count,
+        'waitlist_total':  waitlist_total,
+        'conversion_rate': conversion_rate,
+        'churn_rate':      churn_rate,
+        'redis_status':    redis_status,
     })
 
 
