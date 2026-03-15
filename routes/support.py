@@ -6,15 +6,16 @@ Lida com a criação de chamados pelo usuário (mobile app) e leitura do inbox.
 from flask import Blueprint, request, jsonify
 from datetime import datetime
 from models import db, User, SupportTicket, TicketMessage
-from auth import token_required
+from auth import jwt_required, current_user
 
 support_bp = Blueprint('support_bp', __name__)
 
 
 @support_bp.route('/api/support/tickets', methods=['POST'])
-@token_required
-def create_ticket(current_user):
+@jwt_required
+def create_ticket():
     """(MOBILE APP) Cria um novo ticket de suporte"""
+    user = current_user()
     data    = request.json or {}
     subject = data.get('subject', '').strip()
     message = data.get('message', '').strip()
@@ -25,7 +26,7 @@ def create_ticket(current_user):
 
     # Cria o Ticket
     t = SupportTicket(
-        user_id=current_user.id,
+        user_id=user.id,
         subject=subject,
         status='open',
         device_info=device
@@ -46,10 +47,11 @@ def create_ticket(current_user):
 
 
 @support_bp.route('/api/support/tickets', methods=['GET'])
-@token_required
-def get_user_tickets(current_user):
+@jwt_required
+def get_user_tickets():
     """(MOBILE APP) Lista os tickets do próprio usuário logado"""
-    tickets = SupportTicket.query.filter_by(user_id=current_user.id).order_by(SupportTicket.created_at.desc()).all()
+    user = current_user()
+    tickets = SupportTicket.query.filter_by(user_id=user.id).order_by(SupportTicket.created_at.desc()).all()
     
     res = []
     for t in tickets:
@@ -62,15 +64,16 @@ def get_user_tickets(current_user):
 
 
 @support_bp.route('/api/support/tickets/<int:ticket_id>/reply', methods=['POST'])
-@token_required
-def reply_ticket_user(current_user, ticket_id):
+@jwt_required
+def reply_ticket_user(ticket_id):
     """(MOBILE APP) Usuário envia uma réplica para um chamado em andamento"""
+    user = current_user()
     data = request.json or {}
     msg_text = data.get('message', '').strip()
     if not msg_text:
         return jsonify({'error': 'Mensagem inválida'}), 400
 
-    t = SupportTicket.query.filter_by(id=ticket_id, user_id=current_user.id).first()
+    t = SupportTicket.query.filter_by(id=ticket_id, user_id=user.id).first()
     if not t:
         return jsonify({'error': 'Chamado não encontrado'}), 404
 
