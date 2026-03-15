@@ -16,8 +16,8 @@ Features:
 
 import os
 import io
-import io
 import csv
+import json
 import urllib.request
 from datetime import datetime, timezone, date, timedelta
 from flask import Blueprint, jsonify, request, current_app, Response, stream_with_context
@@ -1235,6 +1235,7 @@ def admin_reply_ticket(ticket_id):
         subject_mail = f"[MotoTracker] Resposta ao Ticket #{t.id}: {t.subject}"
         body_mail = f"Olá, {t.user.name or 'Motorista'}!\n\nNossa equipe respondeu ao seu chamado ({t.subject}):\n\n\"{msg_text}\"\n\nAcesse o App do MotoTracker para continuar o atendimento.\nEquipe MotoTracker"
         try:
+            from app import send_email_task
             send_email_task.delay(t.user.email, subject_mail, body_mail)
         except Exception as e:
             current_app.logger.warning(f"Erro ao disparar email de ticket ao usuário: {e}")
