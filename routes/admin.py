@@ -240,6 +240,9 @@ def admin_edit_subscription(uid):
         detail = f'Lifetime → {target.email}'
     elif action == 'activate_trial':
         days = int(data.get('days', 7))
+        if days < 1:
+            return jsonify({'error': 'Mínimo 1 dia para trial'}), 400
+        days = min(days, 30)
         sub.plan = 'pro'; sub.status = 'trial'; sub.expiry_date = datetime.now(timezone.utc) + timedelta(days=days)
         detail = f'Trial {days}d → {target.email}'
     elif action == 'add_days':
@@ -351,6 +354,9 @@ def save_push_token():
 
     token = (request.get_json() or {}).get('token', '').strip()
     if token:
+        import re
+        if not re.match(r'^ExponentPushToken\[.+\]$', token):
+            return jsonify({'error': 'Formato de push token inválido'}), 400
         user.push_token = token
         db.session.commit()
     return jsonify({'ok': True})
@@ -735,6 +741,8 @@ def admin_export_users_csv():
     search   = request.args.get('search', '').strip()
     status_f = request.args.get('status', '').strip()
     mp_id_f  = request.args.get('mp_id', '').strip()
+    created_after  = request.args.get('created_after', '').strip()
+    created_before = request.args.get('created_before', '').strip()
 
     @stream_with_context
     def generate():
@@ -750,6 +758,10 @@ def admin_export_users_csv():
             q = q.filter(Subscription.status == status_f)
         if mp_id_f:
             q = q.filter(Subscription.mp_subscription_id.ilike(f'%{mp_id_f}%'))
+        if created_after:
+            q = q.filter(User.created_at >= created_after)
+        if created_before:
+            q = q.filter(User.created_at <= created_before)
         q = q.order_by(User.created_at.desc())
 
         for u in q.yield_per(200):

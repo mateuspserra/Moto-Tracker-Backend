@@ -11,8 +11,23 @@ def list_parts():
     @jwt_required
     def _inner():
         user  = current_app.current_user()
-        parts = Part.query.filter_by(user_id=user.id).order_by(Part.id.asc()).all()
-        return jsonify([p.to_dict() for p in parts])
+        limit = request.args.get('limit', type=int)
+        page  = request.args.get('page',  type=int, default=1)
+
+        q = Part.query.filter_by(user_id=user.id).order_by(Part.id.asc())
+
+        if limit:
+            offset = (page - 1) * limit
+            total  = q.count()
+            parts  = q.offset(offset).limit(limit).all()
+            return jsonify({
+                'data':  [p.to_dict() for p in parts],
+                'total': total,
+                'page':  page,
+                'limit': limit,
+            })
+
+        return jsonify([p.to_dict() for p in q.all()])
     return _inner()
 
 
