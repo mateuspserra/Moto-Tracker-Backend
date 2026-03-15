@@ -1,7 +1,17 @@
 """
-routes/admin.py — Super Admin API completa
-Todas as rotas exigem is_admin=True no JWT.
-Features: stats, users, subscriptions, ban, delete, push, config, logs, impersonate, maintenance
+routes/admin.py — Super Admin API (versão unificada definitiva)
+Todas as rotas exigem is_admin=True no JWT via @jwt_required.
+
+Features:
+  - stats, growth, users, subscriptions, ban, delete, impersonate
+  - push notifications (Expo)
+  - maintenance mode & app config
+  - admin activity logs
+  - device trials
+  - deploy & build via GitHub Actions
+  - export CSV (streaming)
+  - waitlist management
+  - create DB indexes
 """
 
 import os
@@ -14,11 +24,19 @@ from flask import Blueprint, jsonify, request, current_app, Response, stream_wit
 from models import db, User, Subscription, Entry, Gasto, DeviceTrial, AdminLog, AppConfig
 import jwt as pyjwt
 
-admin_bp = Blueprint('admin', __name__)
-
-# ── Auth helper ────────────────────────────────────────────────────────────────
+# Importar Waitlist apenas se o modelo existir (compatibilidade)
+try:
+    from models import Waitlist
+    _HAS_WAITLIST = True
+except ImportError:
+    _HAS_WAITLIST = False
 
 from auth import jwt_required, current_user
+
+admin_bp = Blueprint('admin', __name__)
+
+
+# ── Helpers ────────────────────────────────────────────────────────────────────
 
 def _require_admin():
     user = current_user()
@@ -97,18 +115,26 @@ def admin_stats():
     mrr         = round(active_paid * plan_price, 2)
     push_count  = User.query.filter(User.push_token != None, User.push_token != '').count()
 
+    waitlist_total = 0
+    if _HAS_WAITLIST:
+        try:
+            waitlist_total = Waitlist.query.count()
+        except Exception:
+            pass
+
     return jsonify({
-        'total_users':   total_users,
-        'pro_users':     pro_users,
-        'free_users':    free_users,
-        'trial_users':   trial_users,
-        'expired_users': expired_users,
-        'banned_users':  banned_users,
-        'new_today':     new_today,
-        'new_week':      new_week,
-        'mrr':           mrr,
-        'plan_price':    plan_price,
-        'push_tokens':   push_count,
+        'total_users':    total_users,
+        'pro_users':      pro_users,
+        'free_users':     free_users,
+        'trial_users':    trial_users,
+        'expired_users':  expired_users,
+        'banned_users':   banned_users,
+        'new_today':      new_today,
+        'new_week':       new_week,
+        'mrr':            mrr,
+        'plan_price':     plan_price,
+        'push_tokens':    push_count,
+        'waitlist_total': waitlist_total,
     })
 
 
@@ -144,9 +170,9 @@ def admin_list_users():
     search   = request.args.get('search', '').strip()
     status_f = request.args.get('status', '')
     plan_f   = request.args.get('plan', '')
+    mp_id_f  = request.args.get('mp_id', '').strip()
 
     query = User.query.outerjoin(Subscription)
-    mp_id_f  = request.args.get('mp_id', '').strip()
     if search:
         query = query.filter(db.or_(User.email.ilike(f'%{search}%'), User.name.ilike(f'%{search}%')))
     if mp_id_f:
@@ -175,7 +201,8 @@ def admin_list_users():
             }
         })
 
-    return jsonify({'users': result, 'total': total, 'page': page, 'pages': max(1, (total + per_page - 1) // per_page)})
+    return jsonify({'users': result, 'total': total, 'page': page,
+                    'pages': max(1, (total + per_page - 1) // per_page)})
 
 
 @admin_bp.route('/api/admin/users/<int:uid>')
@@ -193,10 +220,11 @@ def admin_user_detail(uid):
         'name': u.name, 'is_admin': u.is_admin, 'push_token': bool(u.push_token),
         'created_at': u.created_at.isoformat() if u.created_at else None,
         'subscription': {
-            'plan': sub.plan if sub else 'free', 'status': sub.status if sub else 'free',
+            'plan':     sub.plan     if sub else 'free',
+            'status':   sub.status   if sub else 'free',
             'expires_at': sub.expiry_date.isoformat() if sub and sub.expiry_date else None,
-            'mp_id': sub.mp_subscription_id if sub else None,
-            'mp_email': sub.mp_payer_email if sub else None,
+            'mp_id':    sub.mp_subscription_id if sub else None,
+            'mp_email': sub.mp_payer_email     if sub else None,
         },
         'stats': {
             'entries': Entry.query.filter_by(user_id=uid).count(),
@@ -236,10 +264,10 @@ def admin_edit_subscription(uid):
         detail = f'Lifetime → {target.email}'
     elif action == 'activate_trial':
         days = int(data.get('days', 7))
-        if days < 1:
-            return jsonify({'error': 'Mínimo 1 dia para trial'}), 400
+        if days < 1: return jsonify({'error': 'Mínimo 1 dia para trial'}), 400
         days = min(days, 30)
-        sub.plan = 'pro'; sub.status = 'trial'; sub.expiry_date = datetime.now(timezone.utc) + timedelta(days=days)
+        sub.plan = 'pro'; sub.status = 'trial'
+        sub.expiry_date = datetime.now(timezone.utc) + timedelta(days=days)
         detail = f'Trial {days}d → {target.email}'
     elif action == 'add_days':
         days = int(data.get('days', plan_days))
@@ -307,7 +335,7 @@ def admin_delete_user(uid):
     return jsonify({'ok': True})
 
 
-# ── Impersonar ────────────────────────────────────────────────────────────────
+# ── Impersonar ─────────────────────────────────────────────────────────────────
 
 @admin_bp.route('/api/admin/users/<int:uid>/impersonate', methods=['POST'])
 @jwt_required
@@ -320,8 +348,8 @@ def admin_impersonate(uid):
 
     secret  = os.environ.get('JWT_SECRET_KEY', 'dev-only-jwt-not-for-production')
     payload = {
-        'user_id': target.id,
-        'impersonated_by': admin.id,
+        'user_id':          target.id,
+        'impersonated_by':  admin.id,
         'exp': datetime.now(timezone.utc) + timedelta(minutes=15),
         'iat': datetime.now(timezone.utc),
     }
@@ -333,24 +361,15 @@ def admin_impersonate(uid):
     })
 
 
-# ── Push notifications ────────────────────────────────────────────────────────
+# ── Push Token (app → servidor) ────────────────────────────────────────────────
 
 @admin_bp.route('/api/me/push-token', methods=['POST'])
 @jwt_required
 def save_push_token():
     """Chamado pelo app ao abrir para registrar o Expo push token."""
-    auth = request.headers.get('Authorization', '')
-    if not auth.startswith('Bearer '):
+    user = current_user()
+    if not user:
         return jsonify({'error': 'Não autenticado'}), 401
-    try:
-        secret  = os.environ.get('JWT_SECRET_KEY', 'dev-only-jwt-not-for-production')
-        payload = pyjwt.decode(auth.split(' ', 1)[1], secret, algorithms=['HS256'])
-        uid     = payload['user_id']
-    except Exception:
-        return jsonify({'error': 'Token inválido'}), 401
-
-    user = User.query.get(uid)
-    if not user: return jsonify({'error': 'Usuário não encontrado'}), 404
 
     token = (request.get_json() or {}).get('token', '').strip()
     if token:
@@ -362,7 +381,10 @@ def save_push_token():
     return jsonify({'ok': True})
 
 
+# ── Push Notifications (admin → usuários) ─────────────────────────────────────
+
 @admin_bp.route('/api/admin/push/stats')
+@jwt_required
 def admin_push_stats():
     _, err = _require_admin()
     if err: return err
@@ -410,8 +432,7 @@ def admin_push_send():
     if not tokens:
         return jsonify({'ok': True, 'sent': 0, 'note': 'Nenhum token encontrado para este segmento.'})
 
-    sent = 0
-    errors = []
+    sent, errors = 0, []
     for i in range(0, len(tokens), 100):
         batch    = tokens[i:i + 100]
         messages = [{'to': t, 'title': title, 'body': body, 'sound': 'default'} for t in batch]
@@ -431,7 +452,7 @@ def admin_push_send():
     return jsonify({'ok': True, 'sent': sent, 'total_tokens': len(tokens), 'errors': errors})
 
 
-# ── Config & Manutenção ───────────────────────────────────────────────────────
+# ── Config & Manutenção ────────────────────────────────────────────────────────
 
 @admin_bp.route('/api/admin/config', methods=['GET'])
 @jwt_required
@@ -470,7 +491,7 @@ def admin_set_config():
             changed.append(key)
 
     if changed:
-        action = 'maintenance_on' if data.get('maintenance_mode') == 'true' else \
+        action = 'maintenance_on'  if data.get('maintenance_mode') == 'true' else \
                  'maintenance_off' if data.get('maintenance_mode') == 'false' else 'config_update'
         _log(admin, action, detail=f'Atualizou: {", ".join(changed)}')
 
@@ -480,7 +501,7 @@ def admin_set_config():
 @admin_bp.route('/api/app/status')
 @jwt_required
 def app_status():
-    """Rota pública — app chama ao iniciar para checar manutenção e versão."""
+    """Rota chamada pelo app ao iniciar para checar manutenção e versão mínima."""
     maintenance = _get_config('maintenance_mode', 'false').lower() == 'true'
     return jsonify({
         'maintenance':     maintenance,
@@ -491,9 +512,10 @@ def app_status():
     })
 
 
-# ── Logs de atividade ─────────────────────────────────────────────────────────
+# ── Logs de atividade ──────────────────────────────────────────────────────────
 
 @admin_bp.route('/api/admin/logs')
+@jwt_required
 def admin_get_logs():
     _, err = _require_admin()
     if err: return err
@@ -541,7 +563,7 @@ def admin_logs_stats():
     })
 
 
-# ── Device Trials ─────────────────────────────────────────────────────────────
+# ── Device Trials ──────────────────────────────────────────────────────────────
 
 @admin_bp.route('/api/admin/device-trials')
 @jwt_required
@@ -561,7 +583,7 @@ def admin_device_trials():
     })
 
 
-# ── Deploy via GitHub Actions ─────────────────────────────────────────────────
+# ── Deploy via GitHub Actions ──────────────────────────────────────────────────
 
 @admin_bp.route('/api/admin/deploy', methods=['POST'])
 @jwt_required
@@ -582,10 +604,7 @@ def admin_deploy():
     try:
         payload = json.dumps({
             'ref': 'main',
-            'inputs': {
-                'message': message,
-                'branch':  branch,
-            }
+            'inputs': {'message': message, 'branch': branch}
         }).encode()
 
         req = urllib.request.Request(
@@ -606,8 +625,7 @@ def admin_deploy():
         return jsonify({'ok': True, 'message': message, 'branch': branch, 'github_status': status})
 
     except urllib.error.HTTPError as e:
-        body = e.read().decode()
-        return jsonify({'error': f'GitHub API erro {e.code}: {body}'}), 500
+        return jsonify({'error': f'GitHub API erro {e.code}: {e.read().decode()}'}), 500
     except Exception as e:
         return jsonify({'error': str(e)}), 500
 
@@ -650,7 +668,7 @@ def admin_deploy_status():
         return jsonify({'error': str(e)}), 500
 
 
-# ── Build APK via GitHub Actions + Expo API ────────────────────────────────────
+# ── Build APK via GitHub Actions ───────────────────────────────────────────────
 
 @admin_bp.route('/api/admin/build', methods=['POST'])
 @jwt_required
@@ -668,10 +686,7 @@ def admin_build():
         return jsonify({'error': 'GITHUB_ACTIONS_TOKEN não configurado no Railway.'}), 500
 
     try:
-        payload = json.dumps({
-            'ref': 'main',
-            'inputs': { 'profile': profile }
-        }).encode()
+        payload = json.dumps({'ref': 'main', 'inputs': {'profile': profile}}).encode()
 
         req = urllib.request.Request(
             f'https://api.github.com/repos/{github_repo}/actions/workflows/eas-build.yml/dispatches',
@@ -691,8 +706,7 @@ def admin_build():
         return jsonify({'ok': True, 'profile': profile, 'github_status': status})
 
     except urllib.error.HTTPError as e:
-        body = e.read().decode()
-        return jsonify({'error': f'GitHub API erro {e.code}: {body}'}), 500
+        return jsonify({'error': f'GitHub API erro {e.code}: {e.read().decode()}'}), 500
     except Exception as e:
         return jsonify({'error': str(e)}), 500
 
@@ -700,37 +714,75 @@ def admin_build():
 @admin_bp.route('/api/admin/build/status')
 @jwt_required
 def admin_build_status():
-    """Retorna as builds recentes via Expo API + URL de download se prontas."""
+    """Retorna builds recentes via GitHub Actions. Se concluída com sucesso, inclui artifacts para download."""
     _, err = _require_admin()
     if err: return err
 
-    expo_token = os.environ.get('EXPO_TOKEN', '')
-    expo_owner = os.environ.get('EXPO_OWNER', 'mateusserra')
-    expo_slug  = os.environ.get('EXPO_SLUG', 'moto-tracker-app')
+    github_token = os.environ.get('GITHUB_ACTIONS_TOKEN', '')
+    github_repo  = os.environ.get('GITHUB_REPO', 'mateuspserra/frontend')
 
-    if not expo_token:
-        return jsonify({'error': 'EXPO_TOKEN não configurado no Railway.'}), 500
+    if not github_token:
+        return jsonify({'error': 'GITHUB_ACTIONS_TOKEN não configurado no Railway.'}), 500
 
     try:
         req = urllib.request.Request(
-            f'https://api.expo.dev/v2/builds?appOwner={expo_owner}&appSlug={expo_slug}&limit=5&platform=android',
+            f'https://api.github.com/repos/{github_repo}/actions/workflows/eas-build.yml/runs?per_page=5',
             headers={
-                'Authorization': f'Bearer {expo_token}',
-                'Accept': 'application/json',
+                'Authorization': f'Bearer {github_token}',
+                'Accept': 'application/vnd.github+json',
+                'X-GitHub-Api-Version': '2022-11-28',
             }
         )
         with urllib.request.urlopen(req, timeout=15) as resp:
             result = json.loads(resp.read())
 
         builds = []
-        for b in result.get('data', []):
+        for r in result.get('workflow_runs', []):
+            run_id     = r['id']
+            status     = r['status']
+            conclusion = r.get('conclusion')
+
+            if status == 'completed' and conclusion == 'success':
+                build_status = 'finished'
+            elif status == 'in_progress':
+                build_status = 'in-progress'
+            elif status == 'queued':
+                build_status = 'in-queue'
+            elif status == 'completed' and conclusion == 'failure':
+                build_status = 'errored'
+            elif status == 'completed' and conclusion == 'cancelled':
+                build_status = 'cancelled'
+            else:
+                build_status = status
+
+            # Buscar artifact de download se a build finalizou com sucesso
+            download_url = None
+            if build_status == 'finished':
+                try:
+                    art_req = urllib.request.Request(
+                        f'https://api.github.com/repos/{github_repo}/actions/runs/{run_id}/artifacts',
+                        headers={
+                            'Authorization': f'Bearer {github_token}',
+                            'Accept': 'application/vnd.github+json',
+                            'X-GitHub-Api-Version': '2022-11-28',
+                        }
+                    )
+                    with urllib.request.urlopen(art_req, timeout=15) as art_resp:
+                        art_result = json.loads(art_resp.read())
+                    artifacts = art_result.get('artifacts', [])
+                    if artifacts:
+                        download_url = artifacts[0].get('archive_download_url')
+                except Exception:
+                    pass
+
             builds.append({
-                'id':           b.get('id'),
-                'status':       b.get('status'),
-                'created_at':   b.get('createdAt'),
-                'completed_at': b.get('completedAt'),
-                'download_url': b.get('artifacts', {}).get('buildUrl'),
-                'expires_at':   b.get('expirationDate'),
+                'id':           str(run_id),
+                'status':       build_status,
+                'created_at':   r.get('created_at'),
+                'completed_at': r.get('updated_at'),
+                'download_url': download_url,
+                'expires_at':   None,
+                'url':          r.get('html_url'),
             })
 
         return jsonify({'ok': True, 'builds': builds})
@@ -739,19 +791,16 @@ def admin_build_status():
 
 
 # ── Export CSV Streaming ────────────────────────────────────────────────────────
-# Gera e envia o CSV direto do servidor em chunks — sem carregar tudo na memória.
+
 @admin_bp.route('/api/admin/export/users')
 @jwt_required
 def admin_export_users_csv():
     admin, err = _require_admin()
     if err: return err
 
-    import io, csv
-    from flask import stream_with_context, Response
-
-    search   = request.args.get('search', '').strip()
-    status_f = request.args.get('status', '').strip()
-    mp_id_f  = request.args.get('mp_id', '').strip()
+    search         = request.args.get('search', '').strip()
+    status_f       = request.args.get('status', '').strip()
+    mp_id_f        = request.args.get('mp_id', '').strip()
     created_after  = request.args.get('created_after', '').strip()
     created_before = request.args.get('created_before', '').strip()
 
@@ -759,7 +808,7 @@ def admin_export_users_csv():
     def generate():
         output = io.StringIO()
         writer = csv.writer(output, quoting=csv.QUOTE_ALL)
-        writer.writerow(['ID','Email','Nome','Plano','Status','Expira','Cadastro','Push Token','MP ID','MP Email'])
+        writer.writerow(['ID', 'Email', 'Nome', 'Plano', 'Status', 'Expira', 'Cadastro', 'Push Token', 'MP ID', 'MP Email'])
         yield output.getvalue(); output.truncate(0); output.seek(0)
 
         q = User.query.outerjoin(Subscription)
@@ -779,13 +828,13 @@ def admin_export_users_csv():
             sub = u.subscription
             writer.writerow([
                 u.public_id, u.email, u.name or '',
-                sub.plan if sub else 'free',
-                sub.status if sub else 'free',
+                sub.plan        if sub else 'free',
+                sub.status      if sub else 'free',
                 sub.expiry_date.strftime('%d/%m/%Y') if sub and sub.expiry_date else '',
-                u.created_at.strftime('%d/%m/%Y') if u.created_at else '',
+                u.created_at.strftime('%d/%m/%Y')    if u.created_at else '',
                 'Sim' if u.push_token else 'Nao',
                 sub.mp_subscription_id or '' if sub else '',
-                sub.mp_payer_email or '' if sub else '',
+                sub.mp_payer_email     or '' if sub else '',
             ])
             yield output.getvalue(); output.truncate(0); output.seek(0)
 
@@ -795,18 +844,91 @@ def admin_export_users_csv():
         headers={'Content-Disposition': f'attachment; filename={fname}', 'X-Accel-Buffering': 'no'})
 
 
-# ── Criar índices de performance ──────────────────────────────────────────────
+# ── Waitlist ───────────────────────────────────────────────────────────────────
+
+@admin_bp.route('/api/admin/waitlist')
+@jwt_required
+def admin_waitlist():
+    admin, err = _require_admin()
+    if err: return err
+    if not _HAS_WAITLIST:
+        return jsonify({'error': 'Modelo Waitlist não encontrado'}), 501
+
+    page     = int(request.args.get('page', 1))
+    per_page = int(request.args.get('per_page', 50))
+    search   = request.args.get('search', '').strip()
+
+    q = Waitlist.query
+    if search:
+        like = f'%{search}%'
+        q = q.filter(db.or_(
+            Waitlist.name.ilike(like),
+            Waitlist.email.ilike(like),
+            Waitlist.platform.ilike(like)
+        ))
+
+    total   = q.count()
+    entries = q.order_by(Waitlist.created_at.desc()).offset((page - 1) * per_page).limit(per_page).all()
+
+    return jsonify({
+        'ok':      True,
+        'total':   total,
+        'page':    page,
+        'entries': [e.to_dict() for e in entries],
+    })
+
+
+@admin_bp.route('/api/admin/waitlist/export')
+@jwt_required
+def admin_waitlist_export():
+    admin, err = _require_admin()
+    if err: return err
+    if not _HAS_WAITLIST:
+        return jsonify({'error': 'Modelo Waitlist não encontrado'}), 501
+
+    entries = Waitlist.query.order_by(Waitlist.created_at.asc()).all()
+    lines   = ['id,nome,email,plataforma,data']
+    for e in entries:
+        dt = e.created_at.strftime('%d/%m/%Y %H:%M') if e.created_at else ''
+        lines.append(f'{e.id},"{e.name}","{e.email}","{e.platform}","{dt}"')
+
+    _log(admin, 'export_csv', detail='Exportou Waitlist CSV')
+    return Response(
+        '\n'.join(lines),
+        mimetype='text/csv',
+        headers={'Content-Disposition': 'attachment; filename=waitlist.csv'}
+    )
+
+
+@admin_bp.route('/api/admin/waitlist/<int:wid>', methods=['DELETE'])
+@jwt_required
+def admin_waitlist_delete(wid):
+    admin, err = _require_admin()
+    if err: return err
+    if not _HAS_WAITLIST:
+        return jsonify({'error': 'Modelo Waitlist não encontrado'}), 501
+
+    entry = Waitlist.query.get_or_404(wid)
+    db.session.delete(entry)
+    db.session.commit()
+    _log(admin, 'delete', detail=f'Waitlist removido: {entry.email}')
+    return jsonify({'ok': True})
+
+
+# ── Criar índices de performance ───────────────────────────────────────────────
+
 @admin_bp.route('/api/admin/create-indexes', methods=['POST'])
 @jwt_required
 def admin_create_indexes():
     admin, err = _require_admin()
     if err: return err
+
     from sqlalchemy import text
     indexes = [
-        "CREATE INDEX IF NOT EXISTS idx_sub_status ON subscriptions (status)",
+        "CREATE INDEX IF NOT EXISTS idx_sub_status      ON subscriptions (status)",
         "CREATE INDEX IF NOT EXISTS idx_sub_plan_status ON subscriptions (plan, status)",
         "CREATE INDEX IF NOT EXISTS idx_user_created_at ON users (created_at DESC)",
-        "CREATE INDEX IF NOT EXISTS idx_user_email ON users (email)",
+        "CREATE INDEX IF NOT EXISTS idx_user_email      ON users (email)",
         "CREATE INDEX IF NOT EXISTS idx_entry_user_date ON entries (user_id, date)",
         "CREATE INDEX IF NOT EXISTS idx_gasto_user_date ON gastos (user_id, date)",
         "CREATE INDEX IF NOT EXISTS idx_adminlog_created ON admin_logs (created_at DESC)",
@@ -817,11 +939,12 @@ def admin_create_indexes():
             for sql in indexes:
                 try:
                     conn.execute(text(sql))
-                    results.append({'ok': True, 'sql': sql[sql.find('idx'):sql.find(' ON')]})
+                    name = sql.split('idx')[1].split(' ON')[0].strip()
+                    results.append({'ok': True, 'index': f'idx{name}'})
                 except Exception as e:
                     results.append({'ok': False, 'err': str(e)})
             conn.commit()
-        _log(admin, 'create_indexes', detail=f'{len(indexes)} indices criados/verificados')
+        _log(admin, 'create_indexes', detail=f'{len(indexes)} índices criados/verificados')
         return jsonify({'ok': True, 'results': results})
     except Exception as e:
         return jsonify({'ok': False, 'error': str(e)}), 500
