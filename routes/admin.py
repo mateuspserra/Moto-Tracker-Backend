@@ -18,19 +18,10 @@ admin_bp = Blueprint('admin', __name__)
 
 # ── Auth helper ────────────────────────────────────────────────────────────────
 
+from auth import jwt_required, current_user
+
 def _require_admin():
-    auth = request.headers.get('Authorization', '')
-    if not auth.startswith('Bearer '):
-        return None, (jsonify({'error': 'Não autenticado'}), 401)
-    try:
-        secret  = os.environ.get('JWT_SECRET_KEY', 'dev-only-jwt-not-for-production')
-        payload = pyjwt.decode(auth.split(' ', 1)[1], secret, algorithms=['HS256'])
-        uid     = payload['user_id']
-    except pyjwt.ExpiredSignatureError:
-        return None, (jsonify({'error': 'Token expirado'}), 401)
-    except Exception:
-        return None, (jsonify({'error': 'Token inválido'}), 401)
-    user = User.query.get(uid)
+    user = current_user()
     if not user:
         return None, (jsonify({'error': 'Usuário não encontrado'}), 404)
     if not user.is_admin:
@@ -81,6 +72,7 @@ def _set_config(key, value):
 # ── Dashboard stats ────────────────────────────────────────────────────────────
 
 @admin_bp.route('/api/admin/stats')
+@jwt_required
 def admin_stats():
     _, err = _require_admin()
     if err: return err
@@ -123,6 +115,7 @@ def admin_stats():
 # ── Crescimento ────────────────────────────────────────────────────────────────
 
 @admin_bp.route('/api/admin/growth')
+@jwt_required
 def admin_growth():
     _, err = _require_admin()
     if err: return err
@@ -141,6 +134,7 @@ def admin_growth():
 # ── Usuários ───────────────────────────────────────────────────────────────────
 
 @admin_bp.route('/api/admin/users')
+@jwt_required
 def admin_list_users():
     _, err = _require_admin()
     if err: return err
@@ -185,6 +179,7 @@ def admin_list_users():
 
 
 @admin_bp.route('/api/admin/users/<int:uid>')
+@jwt_required
 def admin_user_detail(uid):
     _, err = _require_admin()
     if err: return err
@@ -213,6 +208,7 @@ def admin_user_detail(uid):
 # ── Editar assinatura ──────────────────────────────────────────────────────────
 
 @admin_bp.route('/api/admin/users/<int:uid>/subscription', methods=['PUT'])
+@jwt_required
 def admin_edit_subscription(uid):
     admin, err = _require_admin()
     if err: return err
@@ -267,6 +263,7 @@ def admin_edit_subscription(uid):
 # ── Ban / Delete ───────────────────────────────────────────────────────────────
 
 @admin_bp.route('/api/admin/users/<int:uid>/ban', methods=['POST'])
+@jwt_required
 def admin_ban_user(uid):
     admin, err = _require_admin()
     if err: return err
@@ -294,6 +291,7 @@ def admin_ban_user(uid):
 
 
 @admin_bp.route('/api/admin/users/<int:uid>', methods=['DELETE'])
+@jwt_required
 def admin_delete_user(uid):
     admin, err = _require_admin()
     if err: return err
@@ -312,6 +310,7 @@ def admin_delete_user(uid):
 # ── Impersonar ────────────────────────────────────────────────────────────────
 
 @admin_bp.route('/api/admin/users/<int:uid>/impersonate', methods=['POST'])
+@jwt_required
 def admin_impersonate(uid):
     admin, err = _require_admin()
     if err: return err
@@ -337,6 +336,7 @@ def admin_impersonate(uid):
 # ── Push notifications ────────────────────────────────────────────────────────
 
 @admin_bp.route('/api/me/push-token', methods=['POST'])
+@jwt_required
 def save_push_token():
     """Chamado pelo app ao abrir para registrar o Expo push token."""
     auth = request.headers.get('Authorization', '')
@@ -377,6 +377,7 @@ def admin_push_stats():
 
 
 @admin_bp.route('/api/admin/push/send', methods=['POST'])
+@jwt_required
 def admin_push_send():
     admin, err = _require_admin()
     if err: return err
@@ -433,6 +434,7 @@ def admin_push_send():
 # ── Config & Manutenção ───────────────────────────────────────────────────────
 
 @admin_bp.route('/api/admin/config', methods=['GET'])
+@jwt_required
 def admin_get_config():
     _, err = _require_admin()
     if err: return err
@@ -454,6 +456,7 @@ def admin_get_config():
 
 
 @admin_bp.route('/api/admin/config', methods=['PUT'])
+@jwt_required
 def admin_set_config():
     admin, err = _require_admin()
     if err: return err
@@ -475,6 +478,7 @@ def admin_set_config():
 
 
 @admin_bp.route('/api/app/status')
+@jwt_required
 def app_status():
     """Rota pública — app chama ao iniciar para checar manutenção e versão."""
     maintenance = _get_config('maintenance_mode', 'false').lower() == 'true'
@@ -519,6 +523,7 @@ def admin_get_logs():
 
 
 @admin_bp.route('/api/admin/logs/stats')
+@jwt_required
 def admin_logs_stats():
     _, err = _require_admin()
     if err: return err
@@ -539,6 +544,7 @@ def admin_logs_stats():
 # ── Device Trials ─────────────────────────────────────────────────────────────
 
 @admin_bp.route('/api/admin/device-trials')
+@jwt_required
 def admin_device_trials():
     _, err = _require_admin()
     if err: return err
@@ -558,6 +564,7 @@ def admin_device_trials():
 # ── Deploy via GitHub Actions ─────────────────────────────────────────────────
 
 @admin_bp.route('/api/admin/deploy', methods=['POST'])
+@jwt_required
 def admin_deploy():
     admin, err = _require_admin()
     if err: return err
@@ -606,6 +613,7 @@ def admin_deploy():
 
 
 @admin_bp.route('/api/admin/deploy/status')
+@jwt_required
 def admin_deploy_status():
     _, err = _require_admin()
     if err: return err
@@ -645,6 +653,7 @@ def admin_deploy_status():
 # ── Build APK via GitHub Actions + Expo API ────────────────────────────────────
 
 @admin_bp.route('/api/admin/build', methods=['POST'])
+@jwt_required
 def admin_build():
     admin, err = _require_admin()
     if err: return err
@@ -689,6 +698,7 @@ def admin_build():
 
 
 @admin_bp.route('/api/admin/build/status')
+@jwt_required
 def admin_build_status():
     """Retorna as builds recentes via Expo API + URL de download se prontas."""
     _, err = _require_admin()
@@ -731,6 +741,7 @@ def admin_build_status():
 # ── Export CSV Streaming ────────────────────────────────────────────────────────
 # Gera e envia o CSV direto do servidor em chunks — sem carregar tudo na memória.
 @admin_bp.route('/api/admin/export/users')
+@jwt_required
 def admin_export_users_csv():
     admin, err = _require_admin()
     if err: return err
@@ -786,6 +797,7 @@ def admin_export_users_csv():
 
 # ── Criar índices de performance ──────────────────────────────────────────────
 @admin_bp.route('/api/admin/create-indexes', methods=['POST'])
+@jwt_required
 def admin_create_indexes():
     admin, err = _require_admin()
     if err: return err

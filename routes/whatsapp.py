@@ -13,6 +13,7 @@ import string
 import hashlib
 from datetime import datetime, timezone, timedelta
 from flask import Blueprint, request, jsonify, current_app
+from models import db, PhoneVerification, PhoneNumber
 
 whatsapp_bp = Blueprint('whatsapp', __name__)
 
@@ -51,8 +52,6 @@ def _make_token(phone: str, code: str) -> str:
 
 @whatsapp_bp.route('/api/auth/whatsapp/send', methods=['POST'])
 def send_otp():
-    from models import db, PhoneVerification, PhoneNumber
-
     data  = request.get_json() or {}
     phone = data.get('phone', '').strip()
 
@@ -103,8 +102,6 @@ def send_otp():
 
 @whatsapp_bp.route('/api/auth/whatsapp/verify', methods=['POST'])
 def verify_otp():
-    from models import db, PhoneVerification
-
     data  = request.get_json() or {}
     phone = _normalize_phone(data.get('phone', '').strip())
     code  = data.get('code', '').strip()
