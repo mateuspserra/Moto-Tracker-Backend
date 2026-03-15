@@ -36,7 +36,7 @@ app.secret_key = _SECRET_KEY
 # Origens permitidas: admin panel Vercel + app Android (capacitor/expo)
 # Para adicionar uma nova origem, inclua na lista abaixo.
 _CORS_ORIGINS = [
-    "https://mototracker-admin.vercel.app",
+    "https://mototrackeradminpanel.vercel.app",  # admin panel
     "https://waitlistmototracker.vercel.app",  # site da waitlist
     "capacitor://localhost",       # Android Capacitor
     "http://localhost",            # Expo dev client
