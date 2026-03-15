@@ -11,13 +11,27 @@ def list_gastos():
     @jwt_required
     def _inner():
         user = current_app.current_user()
-        gastos = (
+        limit = request.args.get('limit', type=int)
+        page  = request.args.get('page',  type=int, default=1)
+
+        q = (
             Gasto.query
             .filter_by(user_id=user.id)
             .order_by(Gasto.date.desc(), Gasto.id.desc())
-            .all()
         )
-        return jsonify([g.to_dict() for g in gastos])
+
+        if limit:
+            offset = (page - 1) * limit
+            total  = q.count()
+            gastos = q.offset(offset).limit(limit).all()
+            return jsonify({
+                'data':  [g.to_dict() for g in gastos],
+                'total': total,
+                'page':  page,
+                'limit': limit,
+            })
+
+        return jsonify([g.to_dict() for g in q.all()])
 
     return _inner()
 

@@ -148,6 +148,12 @@ def jwt_required(f):
         try:
             payload = pyjwt.decode(token, _JWT_SECRET, algorithms=['HS256'])
             g.current_user_id = payload['user_id']
+            g.impersonated_by = payload.get('impersonated_by')
+            if g.impersonated_by:
+                app.logger.info(
+                    f'[IMPERSONATE] admin_id={g.impersonated_by} agindo como user_id={g.current_user_id} '
+                    f'endpoint={request.endpoint} method={request.method}'
+                )
         except pyjwt.ExpiredSignatureError:
             return jsonify({'error': 'Token expirado'}), 401
         except pyjwt.InvalidTokenError:
@@ -192,7 +198,11 @@ def user_response(user):
 
 
 @app.route('/api/migrate-v2')
+@jwt_required
 def migrate_v2():
+    user = current_user()
+    if not user or not user.is_admin:
+        return jsonify({'error': 'Acesso negado — apenas super admins'}), 403
     results = []
     try:
         from sqlalchemy import text
@@ -251,7 +261,7 @@ def register():
 
     # Email único
     if User.query.filter_by(email=email).first():
-        return jsonify({'error': 'Este email já está cadastrado. Faça login ou recupere sua senha.'}), 409
+        return jsonify({'error': 'Não foi possível criar a conta. Verifique os dados e tente novamente.'}), 409
 
     is_admin = bool(ADMIN_EMAIL and email == ADMIN_EMAIL)
     user = User(email=email, name=name, is_admin=is_admin)
@@ -475,12 +485,14 @@ from routes.parts   import parts_bp
 from routes.gastos  import gastos_bp
 from routes.goals   import goals_bp
 from routes.admin   import admin_bp
+from routes.maintenance import maintenance_bp
 
-app.register_blueprint(entries_bp, url_prefix='/api/entries')
-app.register_blueprint(parts_bp,   url_prefix='/api/parts')
-app.register_blueprint(gastos_bp,  url_prefix='/api/gastos')
-app.register_blueprint(goals_bp,   url_prefix='/api/goals')
+app.register_blueprint(entries_bp,     url_prefix='/api/entries')
+app.register_blueprint(parts_bp,       url_prefix='/api/parts')
+app.register_blueprint(gastos_bp,      url_prefix='/api/gastos')
+app.register_blueprint(goals_bp,       url_prefix='/api/goals')
 app.register_blueprint(admin_bp)
+app.register_blueprint(maintenance_bp, url_prefix='/api/maintenance')
 
 try:
     from routes.subscription import subscription_bp
@@ -535,7 +547,10 @@ with app.app_context():
                     ip VARCHAR(60) DEFAULT '',
                     created_at TIMESTAMP DEFAULT NOW()
                 )""",
-                "CREATE INDEX IF NOT EXISTS idx_admin_logs_created ON admin_logs (created_at DESC)",
+                "CREATE INDEX IF NOT EXISTS idx_entry_user_date ON entries (user_id, date)",
+                "CREATE INDEX IF NOT EXISTS idx_gasto_user_date ON gastos (user_id, date)",
+                "CREATE INDEX IF NOT EXISTS idx_parts_user_id ON parts (user_id)",
+                "CREATE INDEX IF NOT EXISTS idx_adminlog_created ON admin_logs (created_at DESC)",
                 "CREATE INDEX IF NOT EXISTS idx_admin_logs_action ON admin_logs (action)",
                 """CREATE TABLE IF NOT EXISTS app_config (
                     key VARCHAR(80) PRIMARY KEY,
@@ -582,25 +597,20 @@ def expire_subscriptions():
 import threading
 def _start_expiry_job():
     import time
-    consecutive_failures = 0
-    MAX_CONSECUTIVE_FAILURES = 5
+    wait = 3600
+    MAX_WAIT = 3600
 
     while True:
         try:
             expire_subscriptions()
-            consecutive_failures = 0
+            wait = MAX_WAIT  # reseta ao sucesso
         except Exception as e:
-            consecutive_failures += 1
+            wait = min(wait * 2, MAX_WAIT)
             with app.app_context():
                 app.logger.error(
-                    f'[EXPIRY_JOB] Falha inesperada (tentativa {consecutive_failures}): {e}'
+                    f'[EXPIRY_JOB] Falha inesperada: {e}. Próxima tentativa em {wait}s.'
                 )
-                if consecutive_failures >= MAX_CONSECUTIVE_FAILURES:
-                    app.logger.critical(
-                        f'[EXPIRY_JOB] {consecutive_failures} falhas consecutivas! '
-                        'Verifique a conexão com o banco de dados.'
-                    )
-        time.sleep(3600)
+        time.sleep(wait)
 
 _expiry_thread = threading.Thread(target=_start_expiry_job, daemon=True)
 _expiry_thread.start()
