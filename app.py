@@ -7,6 +7,19 @@ import os
 from flask import Flask, jsonify, request, g
 from flask_cors import CORS
 from models import db, User, Waitlist
+from celery import Celery, Task
+
+def celery_init_app(app: Flask) -> Celery:
+    class FlaskTask(Task):
+        def __call__(self, *args: object, **kwargs: object) -> object:
+            with app.app_context():
+                return self.run(*args, **kwargs)
+
+    celery_app = Celery(app.name, task_cls=FlaskTask)
+    celery_app.config_from_object(app.config["CELERY"])
+    celery_app.set_default()
+    app.extensions["celery"] = celery_app
+    return celery_app
 
 app = Flask(__name__)
 
@@ -70,7 +83,27 @@ elif DATABASE_URL.startswith('postgresql://'):
 
 app.config['SQLALCHEMY_DATABASE_URI'] = DATABASE_URL
 app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
+
+app.config.from_mapping(
+    CELERY=dict(
+        broker_url=os.environ.get('REDIS_URL', 'redis://localhost:6379/0'),
+        result_backend=os.environ.get('REDIS_URL', 'redis://localhost:6379/0'),
+        task_ignore_result=True,
+    ),
+)
 db.init_app(app)
+
+from flask_migrate import Migrate
+migrate = Migrate(app, db)
+
+celery_app = celery_init_app(app)
+
+celery_app.conf.beat_schedule = {
+    'expire-subscriptions-hourly': {
+        'task': 'app.expire_subscriptions_task',
+        'schedule': 3600.0,
+    },
+}
 
 ADMIN_EMAIL = os.environ.get('ADMIN_EMAIL', '').strip().lower()
 TRIAL_DAYS  = int(os.environ.get('TRIAL_DAYS', '7'))
@@ -163,7 +196,8 @@ def user_response(user):
     }
 
 # ── Auth endpoints ─────────────────────────────────────────────────────────────
-
+from schemas import LoginSchema, RegisterSchema, ForgotPasswordSchema, ResetPasswordSchema, UpdateNameSchema, UpdatePasswordSchema
+from pydantic import ValidationError
 
 @app.route('/api/migrate-v2')
 @jwt_required
@@ -204,13 +238,13 @@ app.add_url_rule('/health', endpoint='health_alias', view_func=health)
 def login():
     if not _check_rate_limit('login'):
         return jsonify({'error': 'Muitas tentativas. Aguarde alguns minutos e tente novamente.'}), 429
-    data     = request.get_json() or {}
-    email    = data.get('email', '').strip().lower()
-    password = data.get('password', '')
-    if not email or not password:
-        return jsonify({'error': 'Email e senha são obrigatórios'}), 400
-    user = User.query.filter_by(email=email).first()
-    if not user or not user.password_hash or not user.check_password(password):
+    try:
+        data = LoginSchema(**(request.get_json() or {}))
+    except ValidationError as e:
+        return jsonify({'error': 'Dados inválidos', 'details': e.errors()}), 400
+    
+    user = User.query.filter_by(email=data.email).first()
+    if not user or not user.password_hash or not user.check_password(data.password):
         return jsonify({'error': 'Email ou senha incorretos'}), 401
     return jsonify(user_response(user))
 
@@ -218,22 +252,18 @@ def login():
 def register():
     if not _check_rate_limit('register'):
         return jsonify({'error': 'Muitas tentativas. Aguarde antes de criar uma nova conta.'}), 429
-    data      = request.get_json() or {}
-    email     = data.get('email', '').strip().lower()
-    name      = data.get('name', '').strip()
-    password  = data.get('password', '')
-    device_id = data.get('device_id', '').strip()
-
-    if not email or not password or len(password) < 6:
-        return jsonify({'error': 'Preencha todos os campos (senha mínimo 6 caracteres)'}), 400
+    try:
+        data = RegisterSchema(**(request.get_json() or {}))
+    except ValidationError as e:
+        return jsonify({'error': 'Dados inválidos', 'details': e.errors()}), 400
 
     # Email único
-    if User.query.filter_by(email=email).first():
+    if User.query.filter_by(email=data.email).first():
         return jsonify({'error': 'Não foi possível criar a conta. Verifique os dados e tente novamente.'}), 409
 
-    is_admin = bool(ADMIN_EMAIL and email == ADMIN_EMAIL)
-    user = User(email=email, name=name, is_admin=is_admin)
-    user.set_password(password)
+    is_admin = bool(ADMIN_EMAIL and data.email == ADMIN_EMAIL)
+    user = User(email=data.email, name=data.name, is_admin=is_admin)
+    user.set_password(data.password)
     db.session.add(user)
     db.session.flush()  # pega o user.id sem commit
 
@@ -243,7 +273,7 @@ def register():
     if is_admin:
         sub = Subscription(user_id=user.id, plan='pro', status='lifetime', expiry_date=None)
     else:
-        device_already_used = bool(device_id and DeviceTrial.query.filter_by(device_id=device_id).first())
+        device_already_used = bool(data.device_id and DeviceTrial.query.filter_by(device_id=data.device_id).first())
 
         if device_already_used:
             sub = Subscription(user_id=user.id, plan='free', status='free')
@@ -255,8 +285,8 @@ def register():
                 status='trial',
                 expiry_date=trial_end,
             )
-            if device_id:
-                device_trial = DeviceTrial(device_id=device_id, user_id=user.id)
+            if data.device_id:
+                device_trial = DeviceTrial(device_id=data.device_id, user_id=user.id)
                 db.session.add(device_trial)
 
     db.session.add(sub)
@@ -265,7 +295,8 @@ def register():
 
 
 # ── Envio de email via Resend ──────────────────────────────────────────────────
-def send_email(to_email, subject, html_body):
+@celery_app.task(name="app.send_email_task")
+def send_email_task(to_email, subject, html_body):
     api_key  = os.environ.get('RESEND_API_KEY', '')
     from_addr = os.environ.get('EMAIL_FROM', 'noreply@mototracker.app')
     if not api_key:
@@ -295,16 +326,20 @@ def send_email(to_email, subject, html_body):
         app.logger.error(f'[EMAIL] Erro ao enviar para {to_email}: {e}')
         return False
 
+def send_email(to_email, subject, html_body):
+    send_email_task.delay(to_email, subject, html_body)
+
 
 @app.route('/api/auth/forgot-password', methods=['POST'])
 def forgot_password():
     if not _check_rate_limit('forgot'):
         return jsonify({'error': 'Muitas tentativas. Aguarde antes de solicitar outro link.'}), 429
-    data  = request.get_json() or {}
-    email = data.get('email', '').strip().lower()
-    if not email:
-        return jsonify({'error': 'Informe o email'}), 400
-    user = User.query.filter_by(email=email).first()
+    try:
+        data = ForgotPasswordSchema(**(request.get_json() or {}))
+    except ValidationError as e:
+        return jsonify({'error': 'Dados inválidos', 'details': e.errors()}), 400
+        
+    user = User.query.filter_by(email=data.email).first()
     if user:
         import secrets, hashlib
         token   = secrets.token_urlsafe(32)
@@ -326,27 +361,27 @@ def forgot_password():
           <p style="color:#666;font-size:12px">Link válido por 2 horas. Se não foi você, ignore este email.</p>
         </div>
         """
-        send_email(email, "Redefinição de senha — Moto Tracker", html)
-        app.logger.info(f"[RESET] link gerado para {email}")
+        send_email(data.email, "Redefinição de senha — Moto Tracker", html)
+        app.logger.info(f"[RESET] link gerado para {data.email}")
     return jsonify({'ok': True, 'message': 'Se o email existir, você receberá o link em breve.'})
 
 
 @app.route('/api/auth/reset-password', methods=['POST'])
 def reset_password():
     import hashlib
-    data     = request.get_json() or {}
-    token    = data.get('token', '')
-    password = data.get('password', '')
-    if not token or len(password) < 6:
-        return jsonify({'error': 'Token e nova senha são obrigatórios'}), 400
-    token_hash = hashlib.sha256(token.encode()).hexdigest()
+    try:
+        data = ResetPasswordSchema(**(request.get_json() or {}))
+    except ValidationError as e:
+        return jsonify({'error': 'Dados inválidos', 'details': e.errors()}), 400
+        
+    token_hash = hashlib.sha256(data.token.encode()).hexdigest()
     user = User.query.filter_by(reset_token=token_hash).first()
     if not user or not user.reset_token_expires:
         return jsonify({'error': 'Token inválido ou expirado'}), 400
     from datetime import datetime, timezone
     if datetime.now(timezone.utc) > user.reset_token_expires.replace(tzinfo=timezone.utc):
         return jsonify({'error': 'Token expirado'}), 400
-    user.set_password(password)
+    user.set_password(data.password)
     user.reset_token         = None
     user.reset_token_expires = None
     db.session.commit()
@@ -471,118 +506,32 @@ except Exception as e:
 app.jwt_required  = jwt_required
 app.current_user  = current_user
 
-# ── Criar tabelas e migrar colunas novas automaticamente ──────────────────────
-with app.app_context():
-    db.create_all()
-    try:
-        from sqlalchemy import text
-        with db.engine.connect() as conn:
-            migrations = [
-                # v1.0 — colunas de abastecimento (litros + odômetro)
-                "ALTER TABLE gastos        ADD COLUMN IF NOT EXISTS litros FLOAT DEFAULT 0.0",
-                "ALTER TABLE gastos        ADD COLUMN IF NOT EXISTS km_odometro FLOAT DEFAULT 0.0",
-                # v1.0 — aviso percentual e km acumulado de peças
-                "ALTER TABLE parts         ADD COLUMN IF NOT EXISTS warn_pct INTEGER DEFAULT 20",
-                "ALTER TABLE parts         ADD COLUMN IF NOT EXISTS km_app_at_troca FLOAT DEFAULT 0.0",
-                # v1.1 — reestruturação de assinaturas (expiry_date substitui expires_at)
-                "ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS expiry_date TIMESTAMP",
-                "ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS mp_subscription_id VARCHAR(120)",
-                "ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS mp_payer_email VARCHAR(120)",
-                "ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS last_payment_date DATE",
-                "UPDATE subscriptions SET expiry_date = expires_at WHERE expiry_date IS NULL AND expires_at IS NOT NULL",
-                "ALTER TABLE subscriptions DROP COLUMN IF EXISTS expires_at",
-                # v1.1 — tabela de metas diária/semanal
-                "CREATE TABLE IF NOT EXISTS goals (id SERIAL PRIMARY KEY, user_id INTEGER UNIQUE REFERENCES users(id) ON DELETE CASCADE, meta_dia FLOAT DEFAULT 0.0, meta_semana FLOAT DEFAULT 0.0, created_at TIMESTAMP DEFAULT NOW())",
-                # v1.2 — recuperação de senha por email
-                "ALTER TABLE users ADD COLUMN IF NOT EXISTS reset_token VARCHAR(128)",
-                "ALTER TABLE users ADD COLUMN IF NOT EXISTS reset_token_expires TIMESTAMP",
-                # v1.4 — remover índice único de nome (nomes duplicados permitidos)
-                "DROP INDEX IF EXISTS uq_users_name_lower",
-                # v1.3 — controle de trial por device_id
-                "CREATE TABLE IF NOT EXISTS device_trials (id SERIAL PRIMARY KEY, device_id VARCHAR(200) UNIQUE NOT NULL, user_id INTEGER REFERENCES users(id) ON DELETE CASCADE, used_at TIMESTAMP DEFAULT NOW())",
-                "CREATE INDEX IF NOT EXISTS idx_device_trials_device_id ON device_trials (device_id)",
-                # v1.3 — rate limiting persistente (sobrevive a restarts do Railway)
-                "CREATE TABLE IF NOT EXISTS rate_limits (id SERIAL PRIMARY KEY, key VARCHAR(200) NOT NULL, ts DOUBLE PRECISION NOT NULL)",
-                "CREATE INDEX IF NOT EXISTS idx_rate_limits_key ON rate_limits (key)",
-                # v2.0 — push token, admin logs, app config
-                "ALTER TABLE users ADD COLUMN IF NOT EXISTS push_token VARCHAR(200)",
-                """CREATE TABLE IF NOT EXISTS admin_logs (
-                    id SERIAL PRIMARY KEY,
-                    admin_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
-                    action VARCHAR(60) NOT NULL,
-                    target_id INTEGER,
-                    detail VARCHAR(400) DEFAULT '',
-                    ip VARCHAR(60) DEFAULT '',
-                    created_at TIMESTAMP DEFAULT NOW()
-                )""",
-                "CREATE INDEX IF NOT EXISTS idx_entry_user_date ON entries (user_id, date)",
-                "CREATE INDEX IF NOT EXISTS idx_gasto_user_date ON gastos (user_id, date)",
-                "CREATE INDEX IF NOT EXISTS idx_parts_user_id ON parts (user_id)",
-                "CREATE INDEX IF NOT EXISTS idx_adminlog_created ON admin_logs (created_at DESC)",
-                "CREATE INDEX IF NOT EXISTS idx_admin_logs_action ON admin_logs (action)",
-                """CREATE TABLE IF NOT EXISTS app_config (
-                    key VARCHAR(80) PRIMARY KEY,
-                    value TEXT DEFAULT '',
-                    updated_at TIMESTAMP DEFAULT NOW()
-                )""",
-                "INSERT INTO app_config (key, value) VALUES ('maintenance_mode', 'false') ON CONFLICT (key) DO NOTHING",
-                "INSERT INTO app_config (key, value) VALUES ('maintenance_msg', 'App em manutenção. Voltamos em breve! 🔧') ON CONFLICT (key) DO NOTHING",
-                "INSERT INTO app_config (key, value) VALUES ('maintenance_eta', '') ON CONFLICT (key) DO NOTHING",
-                "INSERT INTO app_config (key, value) VALUES ('app_version', '1.0.0') ON CONFLICT (key) DO NOTHING",
-                "INSERT INTO app_config (key, value) VALUES ('min_version', '1.0.0') ON CONFLICT (key) DO NOTHING",
-            ]
-            for sql in migrations:
-                try:
-                    conn.execute(text(sql))
-                except Exception:
-                    pass
-            conn.commit()
-    except Exception as e:
-        app.logger.warning(f'Auto-migrate warning: {e}')
+# (Migrações Automáticas Hardcoded removidas em favor do Alembic / Flask-Migrate)
+# Para atualizar o banco: flask db migrate -m "..." && flask db upgrade
+
 
 
 # ── Job de expiração de planos ─────────────────────────────────────────────────
-def expire_subscriptions():
-    with app.app_context():
-        try:
-            from datetime import datetime, timezone
-            from models import Subscription
-            # Usa datetime (não date) para compatibilidade com a coluna DateTime do banco
-            now = datetime.now(timezone.utc)
-            expired = Subscription.query.filter(
-                Subscription.plan == 'pro',
-                Subscription.status.in_(['trial', 'active']),
-                Subscription.status != 'lifetime',
-                Subscription.expiry_date < now,
-            ).all()
-            for sub in expired:
-                sub.status = 'expired'
-                app.logger.info(f'Plano expirado: user_id={sub.user_id}')
-            if expired:
-                db.session.commit()
-        except Exception as e:
-            app.logger.error(f'expire_subscriptions error: {e}')
-
-import threading
-def _start_expiry_job():
-    import time
-    wait = 3600
-    MAX_WAIT = 3600
-
-    while True:
-        try:
-            expire_subscriptions()
-            wait = MAX_WAIT  # reseta ao sucesso
-        except Exception as e:
-            wait = min(wait * 2, MAX_WAIT)
-            with app.app_context():
-                app.logger.error(
-                    f'[EXPIRY_JOB] Falha inesperada: {e}. Próxima tentativa em {wait}s.'
-                )
-        time.sleep(wait)
-
-_expiry_thread = threading.Thread(target=_start_expiry_job, daemon=True)
-_expiry_thread.start()
+@celery_app.task(name="app.expire_subscriptions_task")
+def expire_subscriptions_task():
+    try:
+        from datetime import datetime, timezone
+        from models import Subscription
+        # Usa datetime (não date) para compatibilidade com a coluna DateTime do banco
+        now = datetime.now(timezone.utc)
+        expired = Subscription.query.filter(
+            Subscription.plan == 'pro',
+            Subscription.status.in_(['trial', 'active']),
+            Subscription.status != 'lifetime',
+            Subscription.expiry_date < now,
+        ).all()
+        for sub in expired:
+            sub.status = 'expired'
+            app.logger.info(f'Plano expirado: user_id={sub.user_id}')
+        if expired:
+            db.session.commit()
+    except Exception as e:
+        app.logger.error(f'expire_subscriptions error: {e}')
 
 # ── Lista de Espera ─────────────────────────────────────────────────────────────
 @app.route('/api/waitlist/count')
