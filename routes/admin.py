@@ -288,6 +288,47 @@ def admin_edit_subscription(uid):
     }})
 
 
+# ── Reset de Senha pelo Admin ─────────────────────────────────────────────────
+
+@admin_bp.route('/api/admin/users/<int:uid>/reset-password', methods=['POST'])
+@jwt_required
+def admin_reset_password_for_user(uid):
+    admin, err = _require_admin()
+    if err: return err
+
+    target = User.query.get(uid)
+    if not target: return jsonify({'error': 'Usuário não encontrado'}), 404
+
+    import secrets, hashlib
+    token = secrets.token_urlsafe(32)
+    expires = datetime.now(timezone.utc) + timedelta(hours=2)
+    target.reset_token = hashlib.sha256(token.encode()).hexdigest()
+    target.reset_token_expires = expires
+    db.session.commit()
+
+    reset_link = f"mototracker://reset-password?token={token}"
+    app_url = os.environ.get('APP_URL', 'http://localhost:5000')
+    fallback_link = f"{app_url}/reset-password?token={token}"
+    html = f"""
+    <div style="font-family:sans-serif;max-width:480px;margin:auto;background:#111;color:#fff;padding:32px;border-radius:12px">
+      <h1 style="color:#FFD100;margin-bottom:8px">🛵 Moto Tracker</h1>
+      <p style="color:#999">O administrador solicitou a redefinição de senha para sua conta.</p>
+      <a href="{reset_link}" style="display:inline-block;background:#FFD100;color:#000;font-weight:900;padding:14px 28px;border-radius:8px;text-decoration:none;margin:16px 0">
+        REDEFINIR SENHA NO APP
+      </a>
+      <p style="color:#666;font-size:12px">Se o botão acima não abrir o app, <a href="{fallback_link}" style="color:#FFD100">clique aqui</a>.</p>
+      <p style="color:#666;font-size:12px">Link válido por 2 horas. Se não foi você, ignore este email.</p>
+    </div>
+    """
+    try:
+        from app import send_email
+        send_email(target.email, "Redefinição de senha — Suporte Moto Tracker", html)
+        _log(admin, 'reset_password', target_id=uid, detail=f'Reset enviado para {target.email}')
+        return jsonify({'ok': True, 'message': 'Email de reset enviado com sucesso.'})
+    except Exception as e:
+        return jsonify({'error': f'Falha ao enviar email: {str(e)}'}), 500
+
+
 # ── Ban / Delete ───────────────────────────────────────────────────────────────
 
 @admin_bp.route('/api/admin/users/<int:uid>/ban', methods=['POST'])
@@ -395,7 +436,12 @@ def admin_push_stats():
         Subscription.plan == 'pro',
         Subscription.status.in_(['active', 'trial', 'lifetime'])
     ).count()
-    return jsonify({'total': total, 'pro': pro, 'free': total - pro})
+    expired = db.session.query(User).join(Subscription).filter(
+        User.push_token != None, User.push_token != '',
+        Subscription.status == 'expired'
+    ).count()
+    free = total - pro - expired
+    return jsonify({'total': total, 'pro': pro, 'free': free if free > 0 else 0, 'expired': expired})
 
 
 @admin_bp.route('/api/admin/push/send', methods=['POST'])
@@ -425,7 +471,11 @@ def admin_push_send():
             )
         elif segment == 'free':
             q = q.outerjoin(Subscription).filter(
-                db.or_(Subscription.plan == 'free', Subscription.plan == None)
+                db.or_(Subscription.plan == 'free', Subscription.plan == None, Subscription.status == 'free')
+            )
+        elif segment == 'expired':
+            q = q.join(Subscription).filter(
+                Subscription.status == 'expired'
             )
         tokens = [u.push_token for u in q.all() if u.push_token]
 
@@ -512,6 +562,20 @@ def app_status():
     })
 
 
+@admin_bp.route('/api/admin/trigger-expire-subs', methods=['POST'])
+@jwt_required
+def admin_trigger_expire_subs():
+    admin, err = _require_admin()
+    if err: return err
+    try:
+        from app import expire_subscriptions_task
+        expire_subscriptions_task.delay()
+        _log(admin, 'expire_subs', detail='Disparou varredura de expiração manual')
+        return jsonify({'ok': True, 'msg': 'Varredura de expiração disparada com sucesso'})
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+
 # ── Logs de atividade ──────────────────────────────────────────────────────────
 
 @admin_bp.route('/api/admin/logs')
@@ -523,10 +587,17 @@ def admin_get_logs():
     page     = int(request.args.get('page', 1))
     per_page = int(request.args.get('per_page', 30))
     action_f = request.args.get('action', '')
+    target_id_f = request.args.get('target_id', '')
 
     query = AdminLog.query
     if action_f:
         query = query.filter(AdminLog.action == action_f)
+    if target_id_f:
+        try:
+            tid = int(target_id_f)
+            query = query.filter(AdminLog.target_id == tid)
+        except ValueError:
+            pass
     query = query.order_by(AdminLog.created_at.desc())
     total = query.count()
     logs  = query.offset((page - 1) * per_page).limit(per_page).all()
@@ -542,6 +613,60 @@ def admin_get_logs():
 
     return jsonify({'logs': result, 'total': total, 'page': page,
                     'pages': max(1, (total + per_page - 1) // per_page)})
+
+
+@admin_bp.route('/api/admin/export/logs')
+@jwt_required
+def admin_export_logs_csv():
+    admin, err = _require_admin()
+    if err: return err
+
+    action_f = request.args.get('action', '')
+    target_id_f = request.args.get('target_id', '')
+
+    @stream_with_context
+    def generate():
+        output = io.StringIO()
+        writer = csv.writer(output, quoting=csv.QUOTE_ALL)
+        writer.writerow(['ID', 'Admin Email', 'Ação', 'Alvo Email', 'ID Alvo', 'Detalhe', 'IP', 'Data'])
+        yield output.getvalue(); output.truncate(0); output.seek(0)
+
+        query = AdminLog.query
+        if action_f: query = query.filter(AdminLog.action == action_f)
+        if target_id_f:
+            try:
+                tid = int(target_id_f)
+                query = query.filter(AdminLog.target_id == tid)
+            except ValueError:
+                pass
+        query = query.order_by(AdminLog.created_at.desc())
+
+        # Load users in memory to optimize
+        users_cache = {}
+        def get_email(uid):
+            if not uid: return ''
+            if uid not in users_cache:
+                u = User.query.get(uid)
+                users_cache[uid] = u.email if u else '?'
+            return users_cache[uid]
+
+        for log in query.yield_per(200):
+            writer.writerow([
+                log.id,
+                get_email(log.admin_id),
+                log.action,
+                get_email(log.target_id) if log.target_id else '',
+                log.target_id or '',
+                log.detail or '',
+                log.ip or '',
+                log.created_at.strftime('%d/%m/%Y %H:%M:%S') if log.created_at else ''
+            ])
+            yield output.getvalue(); output.truncate(0); output.seek(0)
+
+    _log(admin, 'export_csv', detail='Exportou Logs de Auditoria CSV')
+    fname = f'logs_{datetime.now().strftime("%Y%m%d_%H%M%S")}.csv'
+    return Response(generate(), mimetype='text/csv; charset=utf-8',
+        headers={'Content-Disposition': f'attachment; filename={fname}', 'X-Accel-Buffering': 'no'})
 
 
 @admin_bp.route('/api/admin/logs/stats')
