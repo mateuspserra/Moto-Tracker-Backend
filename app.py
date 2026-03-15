@@ -75,10 +75,12 @@ db.init_app(app)
 ADMIN_EMAIL = os.environ.get('ADMIN_EMAIL', '').strip().lower()
 TRIAL_DAYS  = int(os.environ.get('TRIAL_DAYS', '7'))
 
-# ── JWT helpers ────────────────────────────────────────────────────────────────
+# ── JWT helpers (centralizados em auth.py) ───────────────────────────────────
+from auth import jwt_required, current_user, make_token  # noqa: E402
 import jwt as pyjwt
 from datetime import datetime, timedelta, timezone
 from functools import wraps
+
 
 # ── Rate limiting persistente no banco (sobrevive a restarts) ────────────────
 _RATE_LIMITS = {
@@ -130,42 +132,8 @@ def _check_rate_limit(endpoint: str) -> bool:
     except Exception:
         return True  # falha aberta — não bloqueia em caso de erro no banco
 
-def make_token(user_id: int) -> str:
-    payload = {
-        'user_id': user_id,
-        'exp': datetime.now(timezone.utc) + timedelta(days=7),
-        'iat': datetime.now(timezone.utc),
-    }
-    return pyjwt.encode(payload, _JWT_SECRET, algorithm='HS256')
+# jwt_required, current_user e make_token já são importados de auth.py
 
-def jwt_required(f):
-    @wraps(f)
-    def decorated(*args, **kwargs):
-        auth_header = request.headers.get('Authorization', '')
-        if not auth_header.startswith('Bearer '):
-            return jsonify({'error': 'Token não fornecido'}), 401
-        token = auth_header.split(' ', 1)[1]
-        try:
-            payload = pyjwt.decode(token, _JWT_SECRET, algorithms=['HS256'])
-            g.current_user_id = payload['user_id']
-            g.impersonated_by = payload.get('impersonated_by')
-            if g.impersonated_by:
-                app.logger.info(
-                    f'[IMPERSONATE] admin_id={g.impersonated_by} agindo como user_id={g.current_user_id} '
-                    f'endpoint={request.endpoint} method={request.method}'
-                )
-        except pyjwt.ExpiredSignatureError:
-            return jsonify({'error': 'Token expirado'}), 401
-        except pyjwt.InvalidTokenError:
-            return jsonify({'error': 'Token inválido'}), 401
-        return f(*args, **kwargs)
-    return decorated
-
-def current_user():
-    uid = getattr(g, 'current_user_id', None)
-    if uid:
-        return User.query.get(uid)
-    return None
 
 def user_response(user):
     from models import Subscription
@@ -579,7 +547,8 @@ def expire_subscriptions():
         try:
             from datetime import datetime, timezone
             from models import Subscription
-            now = datetime.now(timezone.utc).date()
+            # Usa datetime (não date) para compatibilidade com a coluna DateTime do banco
+            now = datetime.now(timezone.utc)
             expired = Subscription.query.filter(
                 Subscription.plan == 'pro',
                 Subscription.status.in_(['trial', 'active']),
@@ -638,7 +607,7 @@ def waitlist_signup():
         name=name,
         email=email,
         platform=platform,
-        ip=request.headers.get('X-Forwarded-For', request.remote_addr or '').split(',')[0].strip()
+        ip=_get_real_ip()
     )
     db.session.add(entry)
     db.session.commit()
