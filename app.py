@@ -93,6 +93,12 @@ app.config.from_mapping(
 )
 db.init_app(app)
 
+# Cria tabelas novas automaticamente sem remover existentes.
+# Isso complementa o Flask-Migrate: ao adicionar um novo modelo (ex: Waitlist)
+# a tabela é criada imediatamente no próximo boot, sem precisar rodar flask db migrate.
+with app.app_context():
+    db.create_all()
+
 from flask_migrate import Migrate
 migrate = Migrate(app, db)
 
