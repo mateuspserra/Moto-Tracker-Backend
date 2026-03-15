@@ -37,6 +37,7 @@ app.secret_key = _SECRET_KEY
 # Para adicionar uma nova origem, inclua na lista abaixo.
 _CORS_ORIGINS = [
     "https://mototracker-admin.vercel.app",
+    "https://waitlistmototracker.vercel.app",  # site da waitlist
     "capacitor://localhost",       # Android Capacitor
     "http://localhost",            # Expo dev client
     "http://localhost:8081",       # Metro bundler
