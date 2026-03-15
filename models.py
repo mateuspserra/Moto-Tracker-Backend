@@ -246,3 +246,102 @@ class Waitlist(db.Model):
             'ip':         self.ip,
             'created_at': self.created_at.isoformat() if self.created_at else None,
         }
+
+
+# ── ROUND 8: RECEITAS, CUPONS E SUPORTE ─────────────────────────────────────
+
+class Coupon(db.Model):
+    """Gerenciamento de códigos de desconto para Assinaturas."""
+    __tablename__ = 'coupons'
+
+    id           = db.Column(db.Integer, primary_key=True)
+    code         = db.Column(db.String(50), unique=True, nullable=False, index=True)
+    discount_pct = db.Column(db.Integer, default=0) # 0 a 100
+    max_uses     = db.Column(db.Integer, default=0) # 0 = Ilimitado
+    used_count   = db.Column(db.Integer, default=0)
+    expires_at   = db.Column(db.DateTime, nullable=True)
+    active       = db.Column(db.Boolean, default=True)
+    created_at   = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
+
+    def to_dict(self):
+        return {
+            'id':           self.id,
+            'code':         self.code,
+            'discount_pct': self.discount_pct,
+            'max_uses':     self.max_uses,
+            'used_count':   self.used_count,
+            'expires_at':   self.expires_at.isoformat() if self.expires_at else None,
+            'active':       self.active,
+            'created_at':   self.created_at.isoformat() if self.created_at else None,
+        }
+
+
+class EmailCampaign(db.Model):
+    """Templates configuráveis para Automação/Drip Campaigns."""
+    __tablename__ = 'email_campaigns'
+
+    id           = db.Column(db.Integer, primary_key=True)
+    trigger_type = db.Column(db.String(80), unique=True, nullable=False) # Ex: 'trial_ending', 'churn_winback'
+    subject      = db.Column(db.String(200), nullable=False)
+    body_html    = db.Column(db.Text, nullable=False)
+    active       = db.Column(db.Boolean, default=True)
+    updated_at   = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+
+    def to_dict(self):
+        return {
+            'id':           self.id,
+            'trigger_type': self.trigger_type,
+            'subject':      self.subject,
+            'body_html':    self.body_html,
+            'active':       self.active,
+        }
+
+
+class SupportTicket(db.Model):
+    """Inbox interno de tickets criados pelos usuários no App."""
+    __tablename__ = 'support_tickets'
+
+    id          = db.Column(db.Integer, primary_key=True)
+    user_id     = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
+    subject     = db.Column(db.String(250), nullable=False)
+    status      = db.Column(db.String(20), default='open') # open, replied, closed
+    device_info = db.Column(db.String(200), default='')
+    created_at  = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
+    updated_at  = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+    
+    user        = db.relationship('User', backref=db.backref('tickets', lazy=True, cascade='all, delete-orphan'))
+    messages    = db.relationship('TicketMessage', backref='ticket', lazy=True, cascade='all, delete-orphan')
+
+    def to_dict(self):
+        return {
+            'id':          self.id,
+            'user_id':     self.user_id,
+            'public_id':   self.user.public_id if self.user else '',
+            'user_email':  self.user.email if self.user else '',
+            'subject':     self.subject,
+            'status':      self.status,
+            'device_info': self.device_info,
+            'created_at':  self.created_at.isoformat() if self.created_at else None,
+            'updated_at':  self.updated_at.isoformat() if self.updated_at else None,
+            'msg_count':   len(self.messages),
+        }
+
+
+class TicketMessage(db.Model):
+    """As interações de um chamado no Suporte."""
+    __tablename__ = 'ticket_messages'
+
+    id         = db.Column(db.Integer, primary_key=True)
+    ticket_id  = db.Column(db.Integer, db.ForeignKey('support_tickets.id'), nullable=False)
+    sender     = db.Column(db.String(30), nullable=False) # 'user' ou 'admin'
+    message    = db.Column(db.Text, nullable=False)
+    created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
+
+    def to_dict(self):
+        return {
+            'id':         self.id,
+            'ticket_id':  self.ticket_id,
+            'sender':     self.sender,
+            'message':    self.message,
+            'created_at': self.created_at.isoformat() if self.created_at else None,
+        }

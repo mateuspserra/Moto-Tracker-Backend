@@ -16,12 +16,12 @@ Features:
 
 import os
 import io
+import io
 import csv
-import json
 import urllib.request
 from datetime import datetime, timezone, date, timedelta
 from flask import Blueprint, jsonify, request, current_app, Response, stream_with_context
-from models import db, User, Subscription, Entry, Gasto, DeviceTrial, AdminLog, AppConfig
+from models import db, User, Subscription, Entry, Gasto, DeviceTrial, AdminLog, AppConfig, Coupon, EmailCampaign, SupportTicket, TicketMessage
 import jwt as pyjwt
 
 # Importar Waitlist apenas se o modelo existir (compatibilidade)
@@ -1093,3 +1093,170 @@ def admin_create_indexes():
         return jsonify({'ok': True, 'results': results})
     except Exception as e:
         return jsonify({'ok': False, 'error': str(e)}), 500
+
+
+# ── ROUND 8: Cupons & Receita ──────────────────────────────────────────────────
+
+@admin_bp.route('/api/admin/coupons', methods=['GET'])
+@jwt_required
+def admin_get_coupons():
+    admin, err = _require_admin()
+    if err: return err
+    coupons = Coupon.query.order_by(Coupon.created_at.desc()).all()
+    return jsonify({'ok': True, 'coupons': [c.to_dict() for c in coupons]})
+
+@admin_bp.route('/api/admin/coupons', methods=['POST'])
+@jwt_required
+def admin_create_coupon():
+    admin, err = _require_admin()
+    if err: return err
+    data = request.json or {}
+    
+    code = data.get('code', '').strip().upper()
+    dct  = int(data.get('discount_pct', 0))
+    uses = int(data.get('max_uses', 0))
+    exp  = data.get('expires_at') # YYYY-MM-DD ou dict ISO
+    
+    if not code or dct <= 0 or dct > 100:
+        return jsonify({'error': 'Código ou desconto percentual inválido.'}), 400
+        
+    if Coupon.query.filter_by(code=code).first():
+        return jsonify({'error': 'Já existe um cupom com este código.'}), 400
+        
+    expires = None
+    if exp:
+        try: expires = datetime.fromisoformat(exp.replace('Z', '+00:00'))
+        except: pass
+        
+    coupon = Coupon(code=code, discount_pct=dct, max_uses=uses, expires_at=expires, active=True)
+    db.session.add(coupon)
+    db.session.commit()
+    
+    _log(admin, 'create_coupon', detail=f'Criou cupom {code} ({dct}%)')
+    return jsonify({'ok': True, 'coupon': coupon.to_dict()})
+
+@admin_bp.route('/api/admin/coupons/<code>/toggle', methods=['POST'])
+@jwt_required
+def admin_toggle_coupon(code):
+    admin, err = _require_admin()
+    if err: return err
+    coupon = Coupon.query.filter_by(code=code).first_or_404()
+    coupon.active = not coupon.active
+    db.session.commit()
+    _log(admin, 'toggle_coupon', detail=f'Alternou cupom {code} -> {coupon.active}')
+    return jsonify({'ok': True, 'active': coupon.active})
+
+# ── ROUND 8: E-mail Campaigns (Automação) ──────────────────────────────────────
+
+@admin_bp.route('/api/admin/campaigns', methods=['GET'])
+@jwt_required
+def admin_get_campaigns():
+    admin, err = _require_admin()
+    if err: return err
+    campaigns = EmailCampaign.query.all()
+    return jsonify({'ok': True, 'campaigns': [c.to_dict() for c in campaigns]})
+
+@admin_bp.route('/api/admin/campaigns', methods=['POST'])
+@jwt_required
+def admin_save_campaign():
+    admin, err = _require_admin()
+    if err: return err
+    data = request.json or {}
+    type_ = data.get('trigger_type')
+    
+    if not type_: return jsonify({'error': 'Tipo do gatilho é obrigatorio.'}), 400
+    
+    c = EmailCampaign.query.filter_by(trigger_type=type_).first()
+    if not c:
+        c = EmailCampaign(trigger_type=type_)
+        db.session.add(c)
+        
+    c.subject   = data.get('subject', c.subject or '')
+    c.body_html = data.get('body_html', c.body_html or '')
+    c.active    = bool(data.get('active', True))
+    
+    db.session.commit()
+    _log(admin, 'save_campaign', detail=f'Editou Drip Campaign {type_}')
+    return jsonify({'ok': True, 'campaign': c.to_dict()})
+
+
+# ── ROUND 8: SUPORTE INBOX ─────────────────────────────────────────────────────
+
+@admin_bp.route('/api/admin/tickets', methods=['GET'])
+@jwt_required
+def admin_get_tickets():
+    admin, err = _require_admin()
+    if err: return err
+    
+    status_filter = request.args.get('status', '') # open, replied, closed
+    
+    q = SupportTicket.query
+    if status_filter:
+        q = q.filter_by(status=status_filter)
+        
+    tickets = q.order_by(SupportTicket.updated_at.desc()).all()
+    
+    res = []
+    for t in tickets:
+        data = t.to_dict()
+        data['messages'] = [m.to_dict() for m in t.messages]
+        res.append(data)
+        
+    return jsonify({'ok': True, 'tickets': res})
+
+@admin_bp.route('/api/admin/tickets/<int:ticket_id>/reply', methods=['POST'])
+@jwt_required
+def admin_reply_ticket(ticket_id):
+    admin, err = _require_admin()
+    if err: return err
+    
+    data = request.json or {}
+    msg_text = data.get('message', '').strip()
+    
+    if not msg_text:
+        return jsonify({'error': 'Mensagem vazia'}), 400
+        
+    t = SupportTicket.query.get_or_404(ticket_id)
+    
+    msg = TicketMessage(
+        ticket_id=t.id,
+        sender='admin', # Flag de Admin
+        message=msg_text
+    )
+    
+    # Atualiza status para 'replied' para dar flag verde no App do usuário
+    t.status = 'replied'
+    
+    db.session.add(msg)
+    db.session.commit()
+    
+    # Notifica usuário por email assincronamente via Celery
+    if t.user and t.user.email:
+        subject_mail = f"[MotoTracker] Resposta ao Ticket #{t.id}: {t.subject}"
+        body_mail = f"Olá, {t.user.name or 'Motorista'}!\n\nNossa equipe respondeu ao seu chamado ({t.subject}):\n\n\"{msg_text}\"\n\nAcesse o App do MotoTracker para continuar o atendimento.\nEquipe MotoTracker"
+        try:
+            send_email_task.delay(t.user.email, subject_mail, body_mail)
+        except Exception as e:
+            current_app.logger.warning(f"Erro ao disparar email de ticket ao usuário: {e}")
+            
+    _log(admin, 'reply_ticket', detail=f'Respondeu ticket #{t.id} ({t.user.email if t.user else "User"})')
+    return jsonify({'ok': True, 'message': msg.to_dict(), 'ticket_status': t.status})
+
+@admin_bp.route('/api/admin/tickets/<int:ticket_id>/status', methods=['POST'])
+@jwt_required
+def admin_ticket_status(ticket_id):
+    admin, err = _require_admin()
+    if err: return err
+    
+    data = request.json or {}
+    new_status = data.get('status', 'open')
+    
+    if new_status not in ['open', 'replied', 'closed']:
+        return jsonify({'error': 'Status invalido'}), 400
+        
+    t = SupportTicket.query.get_or_404(ticket_id)
+    t.status = new_status
+    db.session.commit()
+    
+    _log(admin, 'ticket_status', detail=f'Ticket #{t.id} alterado para {new_status}')
+    return jsonify({'ok': True, 'status': t.status})
