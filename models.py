@@ -49,7 +49,7 @@ class Entry(db.Model):
     __tablename__ = 'entries'
 
     id         = db.Column(db.Integer, primary_key=True)
-    user_id    = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
+    user_id    = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False, index=True)
     date       = db.Column(db.String(10), nullable=False)
     trip       = db.Column(db.Float, default=0.0)
     valor      = db.Column(db.Float, default=0.0)
@@ -70,7 +70,7 @@ class Part(db.Model):
     __tablename__ = 'parts'
 
     id              = db.Column(db.Integer, primary_key=True)
-    user_id         = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
+    user_id         = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False, index=True)
     name            = db.Column(db.String(120), nullable=False)
     interval_km     = db.Column(db.Float, default=0.0)
     last_troca_km   = db.Column(db.Float, default=0.0)
@@ -97,7 +97,7 @@ class Gasto(db.Model):
     __tablename__ = 'gastos'
 
     id          = db.Column(db.Integer, primary_key=True)
-    user_id     = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
+    user_id     = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False, index=True)
     date        = db.Column(db.String(10), nullable=False)
     valor       = db.Column(db.Float, default=0.0)
     litros      = db.Column(db.Float, default=0.0)
@@ -129,9 +129,10 @@ class Subscription(db.Model):
 
     def to_dict(self):
         return {
-            'plan':       self.plan,
-            'status':     self.status,
-            'expires_at': self.expiry_date.isoformat() if self.expiry_date else None,
+            'plan':               self.plan,
+            'status':             self.status,
+            'expires_at':         self.expiry_date.isoformat() if self.expiry_date else None,
+            'mp_subscription_id': self.mp_subscription_id,
         }
 
 class Goal(db.Model):
@@ -154,7 +155,7 @@ class MaintenanceLog(db.Model):
     __tablename__ = 'maintenance_logs'
 
     id            = db.Column(db.Integer, primary_key=True)
-    user_id       = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
+    user_id       = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False, index=True)
     part_id       = db.Column(db.Integer, db.ForeignKey('parts.id'), nullable=True)
     part_name     = db.Column(db.String(120), nullable=False, default='')
     km_odometro   = db.Column(db.Float, default=0.0)
@@ -302,7 +303,7 @@ class SupportTicket(db.Model):
     __tablename__ = 'support_tickets'
 
     id          = db.Column(db.Integer, primary_key=True)
-    user_id     = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
+    user_id     = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False, index=True)
     subject     = db.Column(db.String(250), nullable=False)
     status      = db.Column(db.String(20), default='open') # open, replied, closed
     device_info = db.Column(db.String(200), default='')
@@ -345,3 +346,15 @@ class TicketMessage(db.Model):
             'message':    self.message,
             'created_at': self.created_at.isoformat() if self.created_at else None,
         }
+
+
+class RateLimit(db.Model):
+    """
+    Armazena contagens de rate-limit por IP+endpoint (persistente no banco).
+    Criado pelo ORM via db.create_all() — não depende de migrate manual.
+    """
+    __tablename__ = 'rate_limits'
+
+    id  = db.Column(db.Integer, primary_key=True)
+    key = db.Column(db.String(200), nullable=False, index=True)  # "<ip>:<endpoint>"
+    ts  = db.Column(db.Float, nullable=False)                     # Unix timestamp float
