@@ -21,9 +21,10 @@ def _jwt_secret() -> str:
 
 
 def make_token(user_id: int) -> str:
+    expiry_days = int(os.environ.get('JWT_EXPIRY_DAYS', '30'))
     payload = {
         'user_id': user_id,
-        'exp': datetime.now(timezone.utc) + timedelta(days=7),
+        'exp': datetime.now(timezone.utc) + timedelta(days=expiry_days),
         'iat': datetime.now(timezone.utc),
     }
     return pyjwt.encode(payload, _jwt_secret(), algorithm='HS256')
@@ -50,8 +51,8 @@ def jwt_required(f):
 
 def current_user():
     """Retorna o User logado a partir do g.current_user_id (populado por jwt_required)."""
-    from models import User  # import local para evitar circular
+    from models import User, db  # imports locais para evitar circular
     uid = getattr(g, 'current_user_id', None)
     if uid:
-        return User.query.get(uid)
+        return db.session.get(User, uid)
     return None

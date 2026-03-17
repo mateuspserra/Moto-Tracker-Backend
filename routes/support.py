@@ -94,3 +94,20 @@ def reply_ticket_user(ticket_id):
     db.session.commit()
 
     return jsonify({'ok': True, 'message': msg.to_dict()})
+
+
+@support_bp.route('/api/support/tickets/<int:ticket_id>', methods=['DELETE'])
+@jwt_required
+def delete_ticket(ticket_id):
+    """(MOBILE APP) Usuário encerra/deleta um ticket aberto próprio"""
+    user = current_user()
+    t = SupportTicket.query.filter_by(id=ticket_id, user_id=user.id).first()
+    if not t:
+        return jsonify({'error': 'Chamado não encontrado'}), 404
+    if t.status == 'closed':
+        return jsonify({'error': 'Chamado já está encerrado'}), 400
+
+    # Marca como fechado em vez de deletar — preserva histórico para o suporte
+    t.status = 'closed'
+    db.session.commit()
+    return jsonify({'ok': True})
