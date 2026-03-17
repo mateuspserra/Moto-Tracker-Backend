@@ -589,10 +589,19 @@ def admin_trigger_expire_subs():
     if err: return err
     try:
         from app import expire_subscriptions_task
-        expire_subscriptions_task.delay()
+        try:
+            expire_subscriptions_task.delay()
+            msg = 'Varredura de expiração disparada em background'
+        except Exception:
+            # Fallback to synchronous execution if Redis/Celery is not running
+            expire_subscriptions_task()
+            msg = 'Varredura de expiração executada em modo síncrono (Redis offline)'
+            
         _log(admin, 'expire_subs', detail='Disparou varredura de expiração manual')
-        return jsonify({'ok': True, 'msg': 'Varredura de expiração disparada com sucesso'})
+        return jsonify({'ok': True, 'msg': msg})
     except Exception as e:
+        import traceback
+        traceback.print_exc()
         return jsonify({'error': str(e)}), 500
 
 
