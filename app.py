@@ -208,6 +208,9 @@ from pydantic import ValidationError
 @app.route('/api/migrate-v2')
 @jwt_required
 def migrate_v2():
+    # Desabilitado por padrão em produção. Para habilitar: ENABLE_MIGRATE_ENDPOINT=true
+    if not os.environ.get('ENABLE_MIGRATE_ENDPOINT', '').lower() == 'true':
+        return jsonify({'error': 'Endpoint desabilitado'}), 404
     user = current_user()
     if not user or not user.is_admin:
         return jsonify({'error': 'Acesso negado — apenas super admins'}), 403

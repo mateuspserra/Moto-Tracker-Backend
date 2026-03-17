@@ -69,7 +69,7 @@ def _get_user_from_request():
         return None, (jsonify({'error': 'Token expirado'}), 401)
     except Exception:
         return None, (jsonify({'error': 'Token invalido'}), 401)
-    user = User.query.get(uid)
+    user = db.session.get(User, uid)
     if not user:
         return None, (jsonify({'error': 'Usuario nao encontrado'}), 404)
     return user, None
@@ -88,8 +88,6 @@ def get_or_create_subscription(user):
 
 @subscription_bp.route('/api/subscription/create', methods=['POST'])
 def create_card_subscription():
-    """
-    Cria Preapproval recorrente mensal.
     """
     Cria Preapproval recorrente mensal.
     O trial já foi concedido no cadastro — não duplica aqui.
@@ -189,7 +187,6 @@ def create_card_subscription():
 
 @subscription_bp.route('/api/subscription/pix', methods=['POST'])
 def create_pix_payment():
-    """
     """
     Cria pagamento Pix via /v1/payments.
     Retorna qr_code e qr_base64.
