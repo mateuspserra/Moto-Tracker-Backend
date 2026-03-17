@@ -22,7 +22,7 @@ import requests
 import jwt as pyjwt
 from datetime import date, timedelta, datetime, timezone
 from flask import Blueprint, jsonify, request, current_app
-from models import db, User, Subscription
+from models import db, User, Subscription, Coupon
 
 subscription_bp = Blueprint('subscription', __name__)
 
@@ -90,6 +90,8 @@ def get_or_create_subscription(user):
 def create_card_subscription():
     """
     Cria Preapproval recorrente mensal.
+    """
+    Cria Preapproval recorrente mensal.
     O trial já foi concedido no cadastro — não duplica aqui.
     Retorna init_point para redirecionar ao checkout do MP.
     """
@@ -97,19 +99,33 @@ def create_card_subscription():
     if err:
         return err
 
+    data = request.get_json(silent=True) or {}
+    coupon_code = data.get('coupon', '').strip()
+    
+    final_price = plan_price()
+    used_coupon = None
+
+    if coupon_code:
+        coupon = Coupon.query.filter_by(code=coupon_code.upper(), active=True).first()
+        if coupon and (coupon.expires_at is None or coupon.expires_at > datetime.now(timezone.utc)):
+            if coupon.max_uses == 0 or coupon.used_count < coupon.max_uses:
+                discount_amount = (final_price * coupon.discount_pct) / 100
+                final_price = max(1.0, final_price - discount_amount)
+                used_coupon = coupon
+
     if not mp_access_token():
         return jsonify({'error': 'Pagamentos nao configurados. Contate o suporte.'}), 500
 
     sub = get_or_create_subscription(user)
 
     payload = {
-        'reason':             'Moto Tracker Pro — R$ {:.2f}/mes'.format(plan_price()),
+        'reason':             'Moto Tracker Pro — R$ {:.2f}/mes'.format(final_price),
         'external_reference': str(user.id),
         'payer_email':        user.email,
         'auto_recurring': {
             'frequency':          1,
             'frequency_type':     'months',
-            'transaction_amount': plan_price(),
+            'transaction_amount': final_price,
             'currency_id':        'BRL',
         },
         'back_url':         '{}/assinar/sucesso'.format(app_url()),
@@ -128,6 +144,10 @@ def create_card_subscription():
         data = r.json()
 
         sub.mp_subscription_id = data.get('id')
+        
+        if used_coupon:
+            used_coupon.used_count += 1
+            
         db.session.commit()
 
         checkout_url = (
@@ -170,19 +190,33 @@ def create_card_subscription():
 @subscription_bp.route('/api/subscription/pix', methods=['POST'])
 def create_pix_payment():
     """
-    Cria pagamento Pix de R$ plan_price() via /v1/payments.
-    Retorna qr_code (string copia-e-cola) e qr_base64 (imagem PNG).
-    O webhook confirma automaticamente após o pagamento.
+    """
+    Cria pagamento Pix via /v1/payments.
+    Retorna qr_code e qr_base64.
     """
     user, err = _get_user_from_request()
     if err:
         return err
+        
+    data = request.get_json(silent=True) or {}
+    coupon_code = data.get('coupon', '').strip()
+    
+    final_price = plan_price()
+    used_coupon = None
+
+    if coupon_code:
+        coupon = Coupon.query.filter_by(code=coupon_code.upper(), active=True).first()
+        if coupon and (coupon.expires_at is None or coupon.expires_at > datetime.now(timezone.utc)):
+            if coupon.max_uses == 0 or coupon.used_count < coupon.max_uses:
+                discount_amount = (final_price * coupon.discount_pct) / 100
+                final_price = max(1.0, final_price - discount_amount)
+                used_coupon = coupon
 
     if not mp_access_token():
         return jsonify({'error': 'Pagamentos nao configurados. Contate o suporte.'}), 500
 
     payload = {
-        'transaction_amount': plan_price(),
+        'transaction_amount': final_price,
         'description':        'Moto Tracker Pro — 1 mes',
         'payment_method_id':  'pix',
         'external_reference': str(user.id),
@@ -213,6 +247,10 @@ def create_pix_payment():
 
         sub = get_or_create_subscription(user)
         sub.mp_subscription_id = str(payment_id)
+        
+        if used_coupon:
+            used_coupon.used_count += 1
+            
         db.session.commit()
 
         current_app.logger.info('Pix criado: payment_id={} user={}'.format(payment_id, user.id))
@@ -221,7 +259,7 @@ def create_pix_payment():
             'qr_code':    qr_code,
             'qr_base64':  qr_base64,
             'expiration': expiration,
-            'amount':     plan_price(),
+            'amount':     final_price,
         })
 
     except requests.HTTPError as e:
@@ -249,7 +287,41 @@ def create_pix_payment():
         return jsonify({'error': 'Erro de conexao: {}'.format(str(e)[:150])}), 500
 
 
-# ── API: Pix — polling de status ──────────────────────────────────────────────
+# ── API: Cupons — validação  ──────────────────────────────────────────────────
+
+@subscription_bp.route('/api/subscription/validate-coupon', methods=['POST'])
+def validate_coupon():
+    _, err = _get_user_from_request()
+    if err:
+        return err
+
+    data = request.get_json(silent=True) or {}
+    code = data.get('code', '').strip().upper()
+
+    if not code:
+        return jsonify({'error': 'Código do cupom não fornecido'}), 400
+
+    coupon = Coupon.query.filter_by(code=code, active=True).first()
+    if not coupon:
+        return jsonify({'error': 'Cupom inválido ou inativo'}), 404
+
+    if coupon.expires_at and coupon.expires_at < datetime.now(timezone.utc):
+        return jsonify({'error': 'Cupom expirado'}), 400
+
+    if coupon.max_uses > 0 and coupon.used_count >= coupon.max_uses:
+        return jsonify({'error': 'Limite de usos deste cupom esgotado'}), 400
+
+    base_price = plan_price()
+    discount_amount = (base_price * coupon.discount_pct) / 100
+    final_price = max(1.0, base_price - discount_amount)
+
+    return jsonify({
+        'ok': True,
+        'code': coupon.code,
+        'discount_pct': coupon.discount_pct,
+        'original_price': base_price,
+        'final_price': final_price
+    })
 
 @subscription_bp.route('/api/subscription/pix/status/<int:payment_id>')
 def pix_payment_status(payment_id):
