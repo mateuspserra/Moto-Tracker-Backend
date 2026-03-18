@@ -137,4 +137,17 @@ Este round registrou um ajuste visual no app Android para tornar o splash mais �
   - **Impacto:** `expo-splash-screen` configurado com `imageWidth: 260`, mantendo `contain` e fundo preto.
   - **Resultado:** Splash com escala maior e melhor legibilidade no primeiro frame de inicialização.
 
+### Round 7: Ajuste Responsivo do Onboarding
+**Timestamp:** 18 de Março de 2026, 01:05 às 01:15 (Horário de Brasília)
+
+Este round registrou um polimento de UX no app para eliminar textos cortados na tela de onboarding.
+
+#### 🛠️ Arquivos Alterados e Seus Impactos
+
+**[App]**
+- **`MotoTracker_App_Android/frontend/src/screens/OnboardingScreen.js`**
+  - **Impacto:** Ajustes responsivos para telas compactas (tamanhos de fonte, ícones e espaçamento inferior).
+  - **Impacto:** FlatList de onboarding recebeu configuração de `flex` mais estável para evitar recortes visuais.
+  - **Resultado:** Títulos e descrições passam a aparecer integralmente no fluxo de introdução.
+
 *(Incorpore novos Rounds abaixo conforme o projeto for crescendo e ganhando atualizações!)*
