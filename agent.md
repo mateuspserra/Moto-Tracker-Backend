@@ -125,4 +125,16 @@ Este round aplicou melhorias prioritárias combinando segurança do backend, con
 - **`MotoTracker_App_Android/frontend/.github/workflows/build.yml`** e **`eas-build.yml`**
   - **Impacto:** Substituição de `npm install` por `npm ci`, tornando build mais determinístico.
 
+### Round 6: Ajuste de Splash para Escala Maior
+**Timestamp:** 18 de Março de 2026, 01:00 às 01:05 (Horário de Brasília)
+
+Este round registrou um ajuste visual no app Android para tornar o splash mais “próximo”, ampliando a presença do logo durante a abertura.
+
+#### 🛠️ Arquivos Alterados e Seus Impactos
+
+**[App]**
+- **`MotoTracker_App_Android/frontend/app.json`**
+  - **Impacto:** `expo-splash-screen` configurado com `imageWidth: 260`, mantendo `contain` e fundo preto.
+  - **Resultado:** Splash com escala maior e melhor legibilidade no primeiro frame de inicialização.
+
 *(Incorpore novos Rounds abaixo conforme o projeto for crescendo e ganhando atualizações!)*
