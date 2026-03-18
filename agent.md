@@ -93,4 +93,36 @@ Este round registrou a correção de configuração/CI para garantir que assets 
 - **`MotoTracker_App_Android/frontend/.github/workflows/eas-build.yml`**
   - **Impacto:** Mesma blindagem aplicada no segundo workflow, incluindo input de profile com opções controladas.
 
+### Round 5: Hardening Estrutural e Qualidade Base
+**Timestamp:** 18 de Março de 2026, 00:25 às 00:55 (Horário de Brasília)
+
+Este round aplicou melhorias prioritárias combinando segurança do backend, consistência entre ambientes mobile e previsibilidade de CI.
+
+#### 🛠️ Arquivos Alterados e Seus Impactos
+
+**[Backend]**
+- **`MotoTracker_Backend/routes/maintenance.py`**
+  - **Impacto:** Refatorado para usar `@jwt_required` + `current_user()` diretamente, removendo wrappers `_inner()` e dependência de `current_app`.
+
+- **`MotoTracker_Backend/routes/admin.py`**
+  - **Impacto:** Ajuste da captura de IP para último item de `X-Forwarded-For`, reduzindo risco de spoofing em trilha de auditoria.
+
+- **`MotoTracker_Backend/app.py`**
+  - **Impacto:** `db.create_all()` condicionado para ambiente de desenvolvimento/local (ou `ALLOW_AUTO_CREATE_ALL=true`).
+  - **Impacto:** Endpoint `/api/migrate-v2` removido do runtime HTTP para eliminar DDL operacional via rota.
+  - **Impacto:** Remoção de aliases `app.jwt_required/app.current_user` não mais necessários.
+
+- **`MotoTracker_Backend/tests/test_health.py`** *(NOVO)*
+  - **Impacto:** Criada suíte mínima de teste automatizado (`unittest`) validando `/health` e `/api/health`.
+
+**[App/CI relacionados]**
+- **`MotoTracker_App_Android/frontend/src/api/client.js`**
+  - **Impacto:** Base URL agora lê `expoConfig.extra.apiUrl` antes do fallback, melhorando portabilidade entre ambientes.
+
+- **`MotoTracker_App_Android/frontend/package.json`**
+  - **Impacto:** `babel-preset-expo` normalizado para evitar duplicidade/conflito entre dependencies e devDependencies.
+
+- **`MotoTracker_App_Android/frontend/.github/workflows/build.yml`** e **`eas-build.yml`**
+  - **Impacto:** Substituição de `npm install` por `npm ci`, tornando build mais determinístico.
+
 *(Incorpore novos Rounds abaixo conforme o projeto for crescendo e ganhando atualizações!)*

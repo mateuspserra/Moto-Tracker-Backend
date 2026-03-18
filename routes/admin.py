@@ -48,7 +48,10 @@ def _require_admin():
 
 
 def _get_ip():
-    return request.headers.get('X-Forwarded-For', request.remote_addr or 'unknown').split(',')[0].strip()
+    forwarded_for = request.headers.get('X-Forwarded-For', '').strip()
+    if forwarded_for:
+        return forwarded_for.split(',')[-1].strip()
+    return request.remote_addr or 'unknown'
 
 
 def _log(admin, action, target_id=None, detail=''):
