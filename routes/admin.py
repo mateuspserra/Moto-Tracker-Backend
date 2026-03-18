@@ -846,7 +846,7 @@ def admin_build():
         payload = json.dumps({'ref': 'main', 'inputs': {'profile': profile}}).encode()
 
         req = urllib.request.Request(
-            f'https://api.github.com/repos/{github_repo}/actions/workflows/eas-build.yml/dispatches',
+            f'https://api.github.com/repos/{github_repo}/actions/workflows/build.yml/dispatches',
             data=payload,
             headers={
                 'Authorization': f'Bearer {github_token}',
@@ -883,7 +883,7 @@ def admin_build_status():
 
     try:
         req = urllib.request.Request(
-            f'https://api.github.com/repos/{github_repo}/actions/workflows/eas-build.yml/runs?per_page=5',
+            f'https://api.github.com/repos/{github_repo}/actions/workflows/build.yml/runs?per_page=5',
             headers={
                 'Authorization': f'Bearer {github_token}',
                 'Accept': 'application/vnd.github+json',
