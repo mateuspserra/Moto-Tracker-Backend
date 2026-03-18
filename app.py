@@ -93,11 +93,17 @@ app.config.from_mapping(
 )
 db.init_app(app)
 
-# Cria tabelas novas automaticamente sem remover existentes.
-# Isso complementa o Flask-Migrate: ao adicionar um novo modelo (ex: Waitlist)
-# a tabela é criada imediatamente no próximo boot, sem precisar rodar flask db migrate.
-with app.app_context():
-    db.create_all()
+_ALLOW_AUTO_CREATE_ALL = (
+    os.environ.get('ALLOW_AUTO_CREATE_ALL', '').lower() == 'true'
+    or (
+        os.environ.get('FLASK_ENV') != 'production'
+        and not os.environ.get('RAILWAY_ENVIRONMENT')
+    )
+)
+
+if _ALLOW_AUTO_CREATE_ALL:
+    with app.app_context():
+        db.create_all()
 
 from flask_migrate import Migrate
 migrate = Migrate(app, db)
@@ -204,38 +210,6 @@ def user_response(user):
 # ── Auth endpoints ─────────────────────────────────────────────────────────────
 from schemas import LoginSchema, RegisterSchema, ForgotPasswordSchema, ResetPasswordSchema, UpdateNameSchema, UpdatePasswordSchema
 from pydantic import ValidationError
-
-@app.route('/api/migrate-v2')
-@jwt_required
-def migrate_v2():
-    # Desabilitado por padrão em produção. Para habilitar: ENABLE_MIGRATE_ENDPOINT=true
-    if not os.environ.get('ENABLE_MIGRATE_ENDPOINT', '').lower() == 'true':
-        return jsonify({'error': 'Endpoint desabilitado'}), 404
-    user = current_user()
-    if not user or not user.is_admin:
-        return jsonify({'error': 'Acesso negado — apenas super admins'}), 403
-    results = []
-    try:
-        from sqlalchemy import text
-        with db.engine.connect() as conn:
-            sqls = [
-                "ALTER TABLE users ADD COLUMN IF NOT EXISTS push_token VARCHAR(200)",
-                "CREATE TABLE IF NOT EXISTS admin_logs (id SERIAL PRIMARY KEY, admin_id INTEGER REFERENCES users(id) ON DELETE SET NULL, action VARCHAR(60) NOT NULL, target_id INTEGER, detail VARCHAR(400) DEFAULT \'\', ip VARCHAR(60) DEFAULT \'\', created_at TIMESTAMP DEFAULT NOW())",
-                "CREATE TABLE IF NOT EXISTS app_config (key VARCHAR(80) PRIMARY KEY, value TEXT DEFAULT \'\', updated_at TIMESTAMP DEFAULT NOW())",
-                "INSERT INTO app_config (key,value) VALUES (\'maintenance_mode\',\'false\') ON CONFLICT (key) DO NOTHING",
-                "INSERT INTO app_config (key,value) VALUES (\'app_version\',\'1.0.0\') ON CONFLICT (key) DO NOTHING",
-                "INSERT INTO app_config (key,value) VALUES (\'min_version\',\'1.0.0\') ON CONFLICT (key) DO NOTHING",
-            ]
-            for sql in sqls:
-                try:
-                    conn.execute(text(sql))
-                    results.append({'sql': sql[:50], 'ok': True})
-                except Exception as e:
-                    results.append({'sql': sql[:50], 'ok': False, 'err': str(e)})
-            conn.commit()
-        return jsonify({'ok': True, 'results': results})
-    except Exception as e:
-        return jsonify({'ok': False, 'error': str(e)}), 500
 
 @app.route('/api/health')
 def health():
@@ -513,9 +487,6 @@ try:
     app.register_blueprint(subscription_bp)
 except Exception as e:
     app.logger.warning(f'subscription_bp nao carregado: {e}')
-
-app.jwt_required  = jwt_required
-app.current_user  = current_user
 
 # (Migrações Automáticas Hardcoded removidas em favor do Alembic / Flask-Migrate)
 # Para atualizar o banco: flask db migrate -m "..." && flask db upgrade
