@@ -76,4 +76,21 @@ Este round registrou uma correção de infraestrutura do app mobile que impacta 
 - **`MotoTracker_App_Android/frontend/.github/workflows/build.yml`**
   - **Impacto:** Input manual do workflow passou a listar `apk` como opção oficial de build.
 
+### Round 4: Sincronização de Assets no Build Android
+**Timestamp:** 18 de Março de 2026, 00:10 às 00:25 (Horário de Brasília)
+
+Este round registrou a correção de configuração/CI para garantir que assets atuais (ícone/splash) sejam refletidos no APK final.
+
+#### 🛠️ Arquivos Alterados e Seus Impactos
+
+**[App/CI]**
+- **`MotoTracker_App_Android/frontend/app.config.js`**
+  - **Impacto:** Config dinâmica agora deriva de `app.json`, eliminando drift de versionCode e paths de assets.
+
+- **`MotoTracker_App_Android/frontend/.github/workflows/build.yml`**
+  - **Impacto:** Pipeline passou a sincronizar config/asset com `expo prebuild` e build com `--clear-cache`.
+
+- **`MotoTracker_App_Android/frontend/.github/workflows/eas-build.yml`**
+  - **Impacto:** Mesma blindagem aplicada no segundo workflow, incluindo input de profile com opções controladas.
+
 *(Incorpore novos Rounds abaixo conforme o projeto for crescendo e ganhando atualizações!)*
