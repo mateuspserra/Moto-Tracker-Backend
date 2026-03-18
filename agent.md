@@ -150,4 +150,39 @@ Este round registrou um polimento de UX no app para eliminar textos cortados na 
   - **Impacto:** FlatList de onboarding recebeu configuração de `flex` mais estável para evitar recortes visuais.
   - **Resultado:** Títulos e descrições passam a aparecer integralmente no fluxo de introdução.
 
+### Round 8: Blindagem de Ambiente para Build Android
+**Timestamp:** 18 de Março de 2026, 01:15 às 01:25 (Horário de Brasília)
+
+Este round registrou ajustes de infraestrutura para reduzir falhas genéricas de Gradle em builds EAS.
+
+#### 🛠️ Arquivos Alterados e Seus Impactos
+
+**[App/CI]**
+- **`MotoTracker_App_Android/frontend/eas.json`**
+  - **Impacto:** Variável `NODE_ENV=production` adicionada em todos os profiles Android relevantes.
+
+- **`MotoTracker_App_Android/frontend/.github/workflows/build.yml`**
+  - **Impacto:** Step de build agora define `NODE_ENV=production` e `CI=true`.
+
+- **`MotoTracker_App_Android/frontend/.github/workflows/eas-build.yml`**
+  - **Impacto:** Mesmo endurecimento de ambiente aplicado ao segundo workflow de build.
+
+### Round 9: Build Android Local no GitHub (Sem Dependência de Quota EAS)
+**Timestamp:** 18 de Março de 2026, 01:25 às 01:40 (Horário de Brasília)
+
+Este round registrou a migração operacional do pipeline principal para build local no GitHub Actions enquanto a quota da Expo estiver indisponível.
+
+#### 🛠️ Arquivos Alterados e Seus Impactos
+
+**[App/CI]**
+- **`MotoTracker_App_Android/frontend/.github/workflows/build.yml`**
+  - **Impacto:** Removida execução de `eas build` no workflow principal.
+  - **Impacto:** Build agora roda com Gradle no runner (`assembleRelease` para APK e `bundleRelease` para AAB).
+  - **Impacto:** Pipeline passou a gerar artifacts no GitHub para download direto do binário final.
+  - **Resultado:** Continuidade de entrega sem bloqueio por limite mensal do EAS.
+
+- **`MotoTracker_Backend/routes/admin.py`**
+  - **Impacto:** Endpoints `/api/admin/build` e `/api/admin/build/status` migrados para monitorar o workflow `build.yml`.
+  - **Resultado:** Disparo de build pelo painel admin fica alinhado com o novo pipeline sem EAS.
+
 *(Incorpore novos Rounds abaixo conforme o projeto for crescendo e ganhando atualizações!)*
