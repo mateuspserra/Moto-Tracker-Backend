@@ -185,4 +185,16 @@ Este round registrou a migração operacional do pipeline principal para build l
   - **Impacto:** Endpoints `/api/admin/build` e `/api/admin/build/status` migrados para monitorar o workflow `build.yml`.
   - **Resultado:** Disparo de build pelo painel admin fica alinhado com o novo pipeline sem EAS.
 
+### Round 10: Correção de Permissão do gradlew no Runner Linux
+**Timestamp:** 18 de Março de 2026, 01:40 às 01:45 (Horário de Brasília)
+
+Este round registrou correção operacional do CI para resolver erro de permissão ao invocar o Gradle Wrapper no GitHub Actions.
+
+#### 🛠️ Arquivos Alterados e Seus Impactos
+
+**[App/CI]**
+- **`MotoTracker_App_Android/frontend/.github/workflows/build.yml`**
+  - **Impacto:** Inclusão de `chmod +x android/gradlew` no fluxo.
+  - **Resultado:** Elimina falha `Permission denied` no passo de build Android.
+
 *(Incorpore novos Rounds abaixo conforme o projeto for crescendo e ganhando atualizações!)*
