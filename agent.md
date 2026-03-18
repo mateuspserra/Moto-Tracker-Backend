@@ -62,4 +62,18 @@ Este round consistiu na continuação sistemática da refatoração de autentica
 - **MotoTracker_Backend/routes/subscription.py (HMAC Webhook Fix)**
   - **Impacto:** A biblioteca hmac original tentava montar o Webhook do Mercado Pago usando hmac.new(key, msg) sem passar a obrigatoriedade da hash hashlib.sha256. Isso causava AttributeError do Python em backend de produção derrubando o hook para o PIX. A checagem foi adequadamente reconstruída para proteger todo o escopo de faturamento.
 
+### Round 3: Correção de Pipeline APK (EAS Profile)
+**Timestamp:** 18 de Março de 2026, 00:00 às 00:10 (Horário de Brasília)
+
+Este round registrou uma correção de infraestrutura do app mobile que impacta diretamente o fluxo operacional de build e distribuição Android.
+
+#### 🛠️ Arquivos Alterados e Seus Impactos
+
+**[App/CI]**
+- **`MotoTracker_App_Android/frontend/eas.json`**
+  - **Impacto:** Profile `apk` adicionado em `build`, eliminando falha ao executar `eas build --profile apk`.
+
+- **`MotoTracker_App_Android/frontend/.github/workflows/build.yml`**
+  - **Impacto:** Input manual do workflow passou a listar `apk` como opção oficial de build.
+
 *(Incorpore novos Rounds abaixo conforme o projeto for crescendo e ganhando atualizações!)*
