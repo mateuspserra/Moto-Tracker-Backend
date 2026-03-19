@@ -197,4 +197,31 @@ Este round registrou correção operacional do CI para resolver erro de permiss�
   - **Impacto:** Inclusão de `chmod +x android/gradlew` no fluxo.
   - **Resultado:** Elimina falha `Permission denied` no passo de build Android.
 
+### Round 11: Hardening de Timeout no Pipeline Android
+**Timestamp:** 18 de Março de 2026, 01:45 às 02:00 (Horário de Brasília)
+
+Este round registrou ajustes para prevenir expiração de 6 horas no job do GitHub Actions.
+
+#### 🛠️ Arquivos Alterados e Seus Impactos
+
+**[App/CI]**
+- **`MotoTracker_App_Android/frontend/.github/workflows/build.yml`**
+  - **Impacto:** Concurrency com cancelamento de execução anterior por profile/ref.
+  - **Impacto:** Timeout do job e dos passos críticos de prebuild/build.
+  - **Impacto:** Otimizações no comando Gradle com cache e desativação de lint/test no pipeline de release.
+  - **Resultado:** Redução de risco de travamento prolongado e feedback mais rápido em falhas.
+
+### Round 12: Seleção Dinâmica de Workflow de Build no Admin
+**Timestamp:** 18 de Março de 2026, 02:00 às 02:10 (Horário de Brasília)
+
+Este round registrou a volta ao fluxo EAS com a nova conta Expo, sem perder flexibilidade de alternar para build local.
+
+#### 🛠️ Arquivos Alterados e Seus Impactos
+
+**[Backend]**
+- **`MotoTracker_Backend/routes/admin.py`**
+  - **Impacto:** `/api/admin/build` e `/api/admin/build/status` agora leem `GITHUB_BUILD_WORKFLOW`.
+  - **Impacto:** Workflow padrão ajustado para `eas-build.yml`.
+  - **Resultado:** Painel admin volta a disparar EAS por padrão e mantém fallback configurável para `build.yml`.
+
 *(Incorpore novos Rounds abaixo conforme o projeto for crescendo e ganhando atualizações!)*
