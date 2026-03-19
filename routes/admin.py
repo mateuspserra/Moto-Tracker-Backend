@@ -838,6 +838,7 @@ def admin_build():
 
     github_token = os.environ.get('GITHUB_ACTIONS_TOKEN', '')
     github_repo  = os.environ.get('GITHUB_REPO', 'mateuspserra/frontend')
+    build_workflow = os.environ.get('GITHUB_BUILD_WORKFLOW', 'eas-build.yml')
 
     if not github_token:
         return jsonify({'error': 'GITHUB_ACTIONS_TOKEN não configurado no Railway.'}), 500
@@ -846,7 +847,7 @@ def admin_build():
         payload = json.dumps({'ref': 'main', 'inputs': {'profile': profile}}).encode()
 
         req = urllib.request.Request(
-            f'https://api.github.com/repos/{github_repo}/actions/workflows/build.yml/dispatches',
+            f'https://api.github.com/repos/{github_repo}/actions/workflows/{build_workflow}/dispatches',
             data=payload,
             headers={
                 'Authorization': f'Bearer {github_token}',
@@ -859,7 +860,7 @@ def admin_build():
         with urllib.request.urlopen(req, timeout=15) as resp:
             status = resp.status
 
-        _log(admin, 'build', detail=f'Build APK disparado: profile={profile}')
+        _log(admin, 'build', detail=f'Build disparado: profile={profile}, workflow={build_workflow}')
         return jsonify({'ok': True, 'profile': profile, 'github_status': status})
 
     except urllib.error.HTTPError as e:
@@ -877,13 +878,14 @@ def admin_build_status():
 
     github_token = os.environ.get('GITHUB_ACTIONS_TOKEN', '')
     github_repo  = os.environ.get('GITHUB_REPO', 'mateuspserra/frontend')
+    build_workflow = os.environ.get('GITHUB_BUILD_WORKFLOW', 'eas-build.yml')
 
     if not github_token:
         return jsonify({'error': 'GITHUB_ACTIONS_TOKEN não configurado no Railway.'}), 500
 
     try:
         req = urllib.request.Request(
-            f'https://api.github.com/repos/{github_repo}/actions/workflows/build.yml/runs?per_page=5',
+            f'https://api.github.com/repos/{github_repo}/actions/workflows/{build_workflow}/runs?per_page=5',
             headers={
                 'Authorization': f'Bearer {github_token}',
                 'Accept': 'application/vnd.github+json',
