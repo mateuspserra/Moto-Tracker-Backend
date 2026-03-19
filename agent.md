@@ -224,4 +224,16 @@ Este round registrou a volta ao fluxo EAS com a nova conta Expo, sem perder flex
   - **Impacto:** Workflow padrão ajustado para `eas-build.yml`.
   - **Resultado:** Painel admin volta a disparar EAS por padrão e mantém fallback configurável para `build.yml`.
 
+### Round 13: Limpeza de Arquivos Inúteis do Painel
+**Timestamp:** 18 de Março de 2026, 02:10 às 02:20 (Horário de Brasília)
+
+Este round registrou uma limpeza de housekeeping no frontend admin para remover arquivos órfãos sem função operacional.
+
+#### 🛠️ Arquivos Alterados e Seus Impactos
+
+**[Admin Panel]**
+- **`MotoTracker_AdminPanel_Vercel/GitHub`**, **`Railway`**, **`Vercel`** *(DELETADOS)*
+  - **Impacto:** Arquivos de nota sem uso em execução/deploy foram removidos.
+  - **Resultado:** Menos ruído no workspace e menor chance de confusão operacional.
+
 *(Incorpore novos Rounds abaixo conforme o projeto for crescendo e ganhando atualizações!)*
