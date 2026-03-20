@@ -195,6 +195,10 @@ def user_response(user):
         sub.status      = 'lifetime'
         sub.expiry_date = None
         db.session.commit()
+    should_show_trial_modal = bool(
+        not user.is_admin
+        and sub.status == 'trial'
+    )
     return {
         'token': make_token(user.id),
         'user': {
@@ -205,6 +209,8 @@ def user_response(user):
             'is_admin':  user.is_admin,
         },
         'subscription': sub.to_dict(),
+        'is_new_user': should_show_trial_modal,
+        'should_show_trial_modal': should_show_trial_modal,
     }
 
 # ── Auth endpoints ─────────────────────────────────────────────────────────────
@@ -275,6 +281,16 @@ def register():
     db.session.add(sub)
     db.session.commit()
     return jsonify(user_response(user)), 201
+
+@app.route('/api/app/events', methods=['POST'])
+def app_events():
+    body = request.get_json() or {}
+    event = str(body.get('event', '')).strip()
+    payload = body.get('payload') if isinstance(body.get('payload'), dict) else {}
+    if not event:
+        return jsonify({'error': 'Evento inválido'}), 400
+    app.logger.info(f'[APP_EVENT] {event} payload={payload}')
+    return jsonify({'ok': True})
 
 
 # ── Envio de email via Resend ──────────────────────────────────────────────────
