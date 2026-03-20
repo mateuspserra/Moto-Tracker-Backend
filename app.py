@@ -293,6 +293,26 @@ def app_events():
     return jsonify({'ok': True})
 
 
+@app.route('/api/app/presence', methods=['POST'])
+@jwt_required
+def app_presence():
+    user = current_user()
+    if not user:
+        return jsonify({'error': 'Usuário não encontrado'}), 404
+    from models import AppConfig
+    import time
+    key = f'presence_user_{user.id}'
+    now_ts = str(int(time.time()))
+    row = db.session.get(AppConfig, key)
+    if row:
+        row.value = now_ts
+    else:
+        row = AppConfig(key=key, value=now_ts)
+        db.session.add(row)
+    db.session.commit()
+    return jsonify({'ok': True})
+
+
 # ── Envio de email via Resend ──────────────────────────────────────────────────
 @celery_app.task(name="app.send_email_task")
 def send_email_task(to_email, subject, html_body):
