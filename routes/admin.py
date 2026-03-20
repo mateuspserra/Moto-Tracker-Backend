@@ -117,6 +117,24 @@ def admin_stats():
     active_paid = Subscription.query.filter_by(plan='pro', status='active').count()
     mrr         = round(active_paid * plan_price, 2)
     push_count  = User.query.filter(User.push_token != None, User.push_token != '').count()
+    online_window_seconds = int(os.environ.get('ONLINE_WINDOW_SECONDS', '300'))
+    online_cutoff = int(datetime.now(timezone.utc).timestamp()) - online_window_seconds
+    online_users = 0
+    try:
+        presence_rows = AppConfig.query.filter(AppConfig.key.like('presence_user_%')).all()
+        online_ids = set()
+        for row in presence_rows:
+            try:
+                uid = int(str(row.key).split('presence_user_', 1)[1])
+                ts = int(float(row.value or 0))
+                if ts >= online_cutoff:
+                    online_ids.add(uid)
+            except Exception:
+                continue
+        online_users = min(len(online_ids), total_users)
+    except Exception:
+        online_users = 0
+    offline_users = max(total_users - online_users, 0)
 
     waitlist_total = 0
     if _HAS_WAITLIST:
@@ -154,6 +172,9 @@ def admin_stats():
         'mrr':             mrr,
         'plan_price':      plan_price,
         'push_tokens':     push_count,
+        'online_users':    online_users,
+        'offline_users':   offline_users,
+        'online_window_seconds': online_window_seconds,
         'waitlist_total':  waitlist_total,
         'conversion_rate': conversion_rate,
         'churn_rate':      churn_rate,
