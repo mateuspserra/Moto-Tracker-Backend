@@ -572,7 +572,6 @@ def admin_set_config():
 
 
 @admin_bp.route('/api/app/status')
-@jwt_required
 def app_status():
     """Rota chamada pelo app ao iniciar para checar manutenção e versão mínima."""
     maintenance = _get_config('maintenance_mode', 'false').lower() == 'true'

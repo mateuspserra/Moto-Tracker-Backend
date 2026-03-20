@@ -84,6 +84,35 @@ def get_or_create_subscription(user):
     return sub
 
 
+def _coupon_is_expired(coupon: Coupon) -> bool:
+    if not coupon.expires_at:
+        return False
+    expires_at = coupon.expires_at
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+    return expires_at <= datetime.now(timezone.utc)
+
+
+def _resolve_coupon_price(coupon_code: str, base_price: float):
+    code = (coupon_code or '').strip().upper()
+    if not code:
+        return None, round(base_price, 2), None
+
+    coupon = Coupon.query.filter_by(code=code, active=True).first()
+    if not coupon:
+        return None, None, (jsonify({'error': 'Cupom inválido ou inativo'}), 400)
+
+    if _coupon_is_expired(coupon):
+        return None, None, (jsonify({'error': 'Cupom expirado'}), 400)
+
+    if coupon.max_uses > 0 and coupon.used_count >= coupon.max_uses:
+        return None, None, (jsonify({'error': 'Limite de usos deste cupom esgotado'}), 400)
+
+    discount_amount = (base_price * coupon.discount_pct) / 100
+    final_price = max(1.0, base_price - discount_amount)
+    return coupon, round(final_price, 2), None
+
+
 # ── API: Cartão — cria Preapproval recorrente ─────────────────────────────────
 
 @subscription_bp.route('/api/subscription/create', methods=['POST'])
@@ -98,18 +127,10 @@ def create_card_subscription():
         return err
 
     data = request.get_json(silent=True) or {}
-    coupon_code = data.get('coupon', '').strip()
-    
-    final_price = plan_price()
-    used_coupon = None
-
-    if coupon_code:
-        coupon = Coupon.query.filter_by(code=coupon_code.upper(), active=True).first()
-        if coupon and (coupon.expires_at is None or coupon.expires_at > datetime.now(timezone.utc)):
-            if coupon.max_uses == 0 or coupon.used_count < coupon.max_uses:
-                discount_amount = (final_price * coupon.discount_pct) / 100
-                final_price = max(1.0, final_price - discount_amount)
-                used_coupon = coupon
+    coupon_code = data.get('coupon', '')
+    used_coupon, final_price, coupon_err = _resolve_coupon_price(coupon_code, plan_price())
+    if coupon_err:
+        return coupon_err
 
     if not mp_access_token():
         return jsonify({'error': 'Pagamentos nao configurados. Contate o suporte.'}), 500
@@ -196,18 +217,10 @@ def create_pix_payment():
         return err
         
     data = request.get_json(silent=True) or {}
-    coupon_code = data.get('coupon', '').strip()
-    
-    final_price = plan_price()
-    used_coupon = None
-
-    if coupon_code:
-        coupon = Coupon.query.filter_by(code=coupon_code.upper(), active=True).first()
-        if coupon and (coupon.expires_at is None or coupon.expires_at > datetime.now(timezone.utc)):
-            if coupon.max_uses == 0 or coupon.used_count < coupon.max_uses:
-                discount_amount = (final_price * coupon.discount_pct) / 100
-                final_price = max(1.0, final_price - discount_amount)
-                used_coupon = coupon
+    coupon_code = data.get('coupon', '')
+    used_coupon, final_price, coupon_err = _resolve_coupon_price(coupon_code, plan_price())
+    if coupon_err:
+        return coupon_err
 
     if not mp_access_token():
         return jsonify({'error': 'Pagamentos nao configurados. Contate o suporte.'}), 500
@@ -302,7 +315,7 @@ def validate_coupon():
     if not coupon:
         return jsonify({'error': 'Cupom inválido ou inativo'}), 404
 
-    if coupon.expires_at and coupon.expires_at < datetime.now(timezone.utc):
+    if _coupon_is_expired(coupon):
         return jsonify({'error': 'Cupom expirado'}), 400
 
     if coupon.max_uses > 0 and coupon.used_count >= coupon.max_uses:
