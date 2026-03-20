@@ -1160,6 +1160,138 @@ def admin_toggle_coupon(code):
     _log(admin, 'toggle_coupon', detail=f'Alternou cupom {code} -> {coupon.active}')
     return jsonify({'ok': True, 'active': coupon.active})
 
+
+@admin_bp.route('/api/admin/trial-discount-alerts', methods=['GET'])
+@jwt_required
+def admin_trial_discount_alerts():
+    _, err = _require_admin()
+    if err: return err
+
+    days = int(request.args.get('days', 3))
+    days = min(max(days, 1), 30)
+    now = datetime.now(timezone.utc)
+    soon_limit = now + timedelta(days=days)
+
+    expiring_rows = db.session.query(User, Subscription).join(Subscription).filter(
+        Subscription.status == 'trial',
+        Subscription.expiry_date != None,
+        Subscription.expiry_date >= now,
+        Subscription.expiry_date <= soon_limit
+    ).order_by(Subscription.expiry_date.asc()).all()
+
+    expired_rows = db.session.query(User, Subscription).join(Subscription).filter(
+        Subscription.status == 'expired',
+        Subscription.expiry_date != None,
+        Subscription.expiry_date <= now,
+        db.or_(Subscription.mp_subscription_id == None, Subscription.mp_subscription_id == '')
+    ).order_by(Subscription.expiry_date.desc()).all()
+
+    def _pack(user, sub, segment):
+        days_to_expiry = None
+        if sub.expiry_date:
+            days_to_expiry = (sub.expiry_date.date() - now.date()).days
+        return {
+            'id': user.id,
+            'public_id': user.public_id,
+            'name': user.name or '',
+            'email': user.email,
+            'push_token': bool(user.push_token),
+            'segment': segment,
+            'days_to_expiry': days_to_expiry,
+            'expires_at': sub.expiry_date.isoformat() if sub.expiry_date else None,
+            'status': sub.status,
+            'plan': sub.plan,
+        }
+
+    expiring = [_pack(u, s, 'expiring_soon') for u, s in expiring_rows]
+    expired = [_pack(u, s, 'expired_no_subscription') for u, s in expired_rows]
+
+    return jsonify({
+        'ok': True,
+        'days_window': days,
+        'counts': {
+            'expiring_soon': len(expiring),
+            'expired_no_subscription': len(expired),
+            'total': len(expiring) + len(expired),
+        },
+        'users': {
+            'expiring_soon': expiring,
+            'expired_no_subscription': expired,
+        }
+    })
+
+
+@admin_bp.route('/api/admin/trial-discount-alerts/<int:uid>/launch-discount', methods=['POST'])
+@jwt_required
+def admin_launch_trial_discount(uid):
+    admin, err = _require_admin()
+    if err: return err
+
+    target = User.query.get(uid)
+    if not target:
+        return jsonify({'error': 'Usuário não encontrado'}), 404
+
+    sub = target.subscription
+    if not sub:
+        return jsonify({'error': 'Usuário sem assinatura encontrada'}), 400
+
+    data = request.get_json() or {}
+    discount_pct = int(data.get('discount_pct', 30))
+    valid_days = int(data.get('valid_days', 7))
+    send_push = bool(data.get('send_push', True))
+
+    if discount_pct < 1 or discount_pct > 100:
+        return jsonify({'error': 'Desconto inválido (1 a 100).'}), 400
+    if valid_days < 1 or valid_days > 30:
+        return jsonify({'error': 'Validade inválida (1 a 30 dias).'}), 400
+
+    stamp = datetime.now(timezone.utc).strftime('%m%d%H%M')
+    code = f'TRIAL{target.id}{discount_pct}{stamp}'.upper()[:30]
+    while Coupon.query.filter_by(code=code).first():
+        stamp = datetime.now(timezone.utc).strftime('%H%M%S')
+        code = f'TRIAL{target.id}{discount_pct}{stamp}'.upper()[:30]
+
+    expires_at = datetime.now(timezone.utc) + timedelta(days=valid_days)
+    coupon = Coupon(
+        code=code,
+        discount_pct=discount_pct,
+        max_uses=1,
+        used_count=0,
+        expires_at=expires_at,
+        active=True
+    )
+    db.session.add(coupon)
+    db.session.commit()
+
+    push_sent = False
+    if send_push and target.push_token:
+        title = '🎁 Oferta especial para você'
+        body = f'Cupom {code}: {discount_pct}% OFF por {valid_days} dias. Toque e aproveite!'
+        try:
+            req = urllib.request.Request(
+                'https://exp.host/--/api/v2/push/send',
+                data=json.dumps([{'to': target.push_token, 'title': title, 'body': body, 'sound': 'default'}]).encode(),
+                headers={'Content-Type': 'application/json', 'Accept': 'application/json'},
+                method='POST'
+            )
+            with urllib.request.urlopen(req, timeout=15):
+                push_sent = True
+        except Exception as e:
+            current_app.logger.warning(f'[trial-discount] push falhou para user_id={uid}: {e}')
+
+    _log(
+        admin,
+        'launch_trial_discount',
+        target_id=uid,
+        detail=f'Cupom {code} ({discount_pct}%/{valid_days}d) para {target.email}'
+    )
+    return jsonify({
+        'ok': True,
+        'coupon': coupon.to_dict(),
+        'user': {'id': target.id, 'email': target.email, 'public_id': target.public_id},
+        'push_sent': push_sent,
+    })
+
 # ── ROUND 8: E-mail Campaigns (Automação) ──────────────────────────────────────
 
 @admin_bp.route('/api/admin/campaigns', methods=['GET'])
