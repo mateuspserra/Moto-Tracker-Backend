@@ -438,7 +438,7 @@ def save_push_token():
     token = (request.get_json() or {}).get('token', '').strip()
     if token:
         import re
-        if not re.match(r'^ExponentPushToken\[.+\]$', token):
+        if not re.match(r'^(ExponentPushToken|ExpoPushToken)\[.+\]$', token):
             return jsonify({'error': 'Formato de push token inválido'}), 400
         user.push_token = token
         db.session.commit()
