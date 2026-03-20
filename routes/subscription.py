@@ -16,13 +16,14 @@ Webhook aceita:
 """
 
 import os
+import json
 import hmac
 import hashlib
 import requests
 import jwt as pyjwt
 from datetime import date, timedelta, datetime, timezone
 from flask import Blueprint, jsonify, request, current_app
-from models import db, User, Subscription, Coupon
+from models import db, User, Subscription, Coupon, AppConfig
 
 subscription_bp = Blueprint('subscription', __name__)
 
@@ -93,6 +94,48 @@ def _coupon_is_expired(coupon: Coupon) -> bool:
     return expires_at <= datetime.now(timezone.utc)
 
 
+def _assigned_coupon_key(user_id: int) -> str:
+    return f'assigned_coupon_user_{user_id}'
+
+
+def _clear_assigned_coupon(user_id: int):
+    row = db.session.get(AppConfig, _assigned_coupon_key(user_id))
+    if row:
+        db.session.delete(row)
+        db.session.commit()
+
+
+def _get_user_assigned_coupon(user) -> Coupon | None:
+    row = db.session.get(AppConfig, _assigned_coupon_key(user.id))
+    if not row or not row.value:
+        return None
+    try:
+        payload = row.value
+        if isinstance(payload, str):
+            payload = payload.strip()
+            data = {} if not payload else json.loads(payload)
+        else:
+            data = {}
+        code = str(data.get('code', '')).strip().upper()
+    except Exception:
+        _clear_assigned_coupon(user.id)
+        return None
+    if not code:
+        _clear_assigned_coupon(user.id)
+        return None
+    coupon = Coupon.query.filter_by(code=code, active=True).first()
+    if not coupon:
+        _clear_assigned_coupon(user.id)
+        return None
+    if _coupon_is_expired(coupon):
+        _clear_assigned_coupon(user.id)
+        return None
+    if coupon.max_uses > 0 and coupon.used_count >= coupon.max_uses:
+        _clear_assigned_coupon(user.id)
+        return None
+    return coupon
+
+
 def _resolve_coupon_price(coupon_code: str, base_price: float):
     code = (coupon_code or '').strip().upper()
     if not code:
@@ -127,10 +170,21 @@ def create_card_subscription():
         return err
 
     data = request.get_json(silent=True) or {}
-    coupon_code = data.get('coupon', '')
-    used_coupon, final_price, coupon_err = _resolve_coupon_price(coupon_code, plan_price())
-    if coupon_err:
-        return coupon_err
+    coupon_code = (data.get('coupon') or '').strip()
+    base_price = plan_price()
+    used_coupon = None
+    final_price = round(base_price, 2)
+    if coupon_code:
+        used_coupon, final_price, coupon_err = _resolve_coupon_price(coupon_code, base_price)
+        if coupon_err:
+            return coupon_err
+    else:
+        assigned_coupon = _get_user_assigned_coupon(user)
+        if assigned_coupon:
+            discount_amount = (base_price * assigned_coupon.discount_pct) / 100
+            final_price = max(1.0, base_price - discount_amount)
+            final_price = round(final_price, 2)
+            used_coupon = assigned_coupon
 
     if not mp_access_token():
         return jsonify({'error': 'Pagamentos nao configurados. Contate o suporte.'}), 500
@@ -217,10 +271,21 @@ def create_pix_payment():
         return err
         
     data = request.get_json(silent=True) or {}
-    coupon_code = data.get('coupon', '')
-    used_coupon, final_price, coupon_err = _resolve_coupon_price(coupon_code, plan_price())
-    if coupon_err:
-        return coupon_err
+    coupon_code = (data.get('coupon') or '').strip()
+    base_price = plan_price()
+    used_coupon = None
+    final_price = round(base_price, 2)
+    if coupon_code:
+        used_coupon, final_price, coupon_err = _resolve_coupon_price(coupon_code, base_price)
+        if coupon_err:
+            return coupon_err
+    else:
+        assigned_coupon = _get_user_assigned_coupon(user)
+        if assigned_coupon:
+            discount_amount = (base_price * assigned_coupon.discount_pct) / 100
+            final_price = max(1.0, base_price - discount_amount)
+            final_price = round(final_price, 2)
+            used_coupon = assigned_coupon
 
     if not mp_access_token():
         return jsonify({'error': 'Pagamentos nao configurados. Contate o suporte.'}), 500
@@ -313,7 +378,7 @@ def validate_coupon():
 
     coupon = Coupon.query.filter_by(code=code, active=True).first()
     if not coupon:
-        return jsonify({'error': 'Cupom inválido ou inativo'}), 404
+        return jsonify({'error': 'Cupom inválido ou inativo'}), 400
 
     if _coupon_is_expired(coupon):
         return jsonify({'error': 'Cupom expirado'}), 400
@@ -545,7 +610,22 @@ def subscription_status():
     if err:
         return err
     sub = get_or_create_subscription(user)
-    return jsonify(sub.to_dict())
+    assigned_coupon = _get_user_assigned_coupon(user)
+    assigned_coupon_data = None
+    if assigned_coupon:
+        base_price = plan_price()
+        discount_amount = (base_price * assigned_coupon.discount_pct) / 100
+        final_price = max(1.0, base_price - discount_amount)
+        assigned_coupon_data = {
+            'code': assigned_coupon.code,
+            'discount_pct': assigned_coupon.discount_pct,
+            'original_price': round(base_price, 2),
+            'final_price': round(final_price, 2),
+            'source': 'admin_assigned',
+        }
+    data = sub.to_dict()
+    data['assigned_coupon'] = assigned_coupon_data
+    return jsonify(data)
 
 
 # ── API: cancelar assinatura por cartão ──────────────────────────────────────

@@ -581,6 +581,7 @@ def app_status():
         'maintenance_eta': _get_config('maintenance_eta', '') if maintenance else '',
         'min_version':     _get_config('min_version', os.environ.get('MIN_VERSION', '1.0.0')),
         'current_version': _get_config('app_version',  os.environ.get('APP_VERSION', '1.0.0')),
+        'latest_update_message': _get_config('latest_update_message', ''),
     })
 
 
@@ -777,6 +778,7 @@ def admin_deploy():
         with urllib.request.urlopen(req, timeout=15) as resp:
             status = resp.status
 
+        _set_config('latest_update_message', message)
         _log(admin, 'deploy', detail=f'Deploy disparado: "{message}" → branch={branch}')
         return jsonify({'ok': True, 'message': message, 'branch': branch, 'github_status': status})
 
@@ -1261,6 +1263,15 @@ def admin_launch_trial_discount(uid):
     )
     db.session.add(coupon)
     db.session.commit()
+    _set_config(
+        f'assigned_coupon_user_{target.id}',
+        json.dumps({
+            'code': code,
+            'discount_pct': discount_pct,
+            'expires_at': expires_at.isoformat(),
+            'source': 'admin_trial_discount',
+        })
+    )
 
     push_sent = False
     if send_push and target.push_token:
