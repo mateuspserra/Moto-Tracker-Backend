@@ -501,7 +501,7 @@ def _process_preapproval(preapproval_id):
     except (ValueError, TypeError):
         return
 
-    user = User.query.get(user_id)
+    user = db.session.get(User, user_id)
     if not user:
         return
 
@@ -569,7 +569,7 @@ def _process_payment(payment_id):
     except (ValueError, TypeError):
         return
 
-    user = User.query.get(user_id)
+    user = db.session.get(User, user_id)
     if not user:
         return
 
@@ -736,7 +736,7 @@ def admin_activate():
     target_id = data.get('user_id')
     days      = int(data.get('days', plan_days()))
 
-    target = User.query.get(target_id)
+    target = db.session.get(User, target_id)
     if not target:
         return jsonify({'error': 'Usuario nao encontrado'}), 404
 
@@ -765,7 +765,7 @@ def admin_revoke():
     data      = request.get_json() or {}
     target_id = data.get('user_id')
 
-    target = User.query.get(target_id)
+    target = db.session.get(User, target_id)
     if not target:
         return jsonify({'error': 'Usuario nao encontrado'}), 404
 
