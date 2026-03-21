@@ -71,7 +71,7 @@ def _log(admin, action, target_id=None, detail=''):
 
 def _get_config(key, default=''):
     try:
-        row = AppConfig.query.get(key)
+        row = db.session.get(AppConfig, key)
         if row:
             return row.value
     except Exception:
@@ -80,7 +80,7 @@ def _get_config(key, default=''):
 
 
 def _set_config(key, value):
-    row = AppConfig.query.get(key)
+    row = db.session.get(AppConfig, key)
     if row:
         row.value = str(value)
         row.updated_at = datetime.now(timezone.utc)
@@ -117,20 +117,29 @@ def admin_stats():
     active_paid = Subscription.query.filter_by(plan='pro', status='active').count()
     mrr         = round(active_paid * plan_price, 2)
     push_count  = User.query.filter(User.push_token != None, User.push_token != '').count()
-    online_window_seconds = int(os.environ.get('ONLINE_WINDOW_SECONDS', '300'))
-    online_cutoff = int(datetime.now(timezone.utc).timestamp()) - online_window_seconds
+    online_window_seconds = int(_get_config('online_window_seconds', os.environ.get('ONLINE_WINDOW_SECONDS', '300')) or 300)
+    now_ts = int(datetime.now(timezone.utc).timestamp())
+    online_cutoff = now_ts - online_window_seconds
+    cleanup_window_seconds = int(os.environ.get('PRESENCE_CLEANUP_SECONDS', '604800'))
+    cleanup_cutoff = now_ts - cleanup_window_seconds
     online_users = 0
     try:
         presence_rows = AppConfig.query.filter(AppConfig.key.like('presence_user_%')).all()
         online_ids = set()
+        stale_presence_keys = []
         for row in presence_rows:
             try:
                 uid = int(str(row.key).split('presence_user_', 1)[1])
                 ts = int(float(row.value or 0))
                 if ts >= online_cutoff:
                     online_ids.add(uid)
+                if ts < cleanup_cutoff:
+                    stale_presence_keys.append(row.key)
             except Exception:
                 continue
+        if stale_presence_keys:
+            AppConfig.query.filter(AppConfig.key.in_(stale_presence_keys)).delete(synchronize_session=False)
+            db.session.commit()
         online_users = min(len(online_ids), total_users)
     except Exception:
         online_users = 0
@@ -255,7 +264,7 @@ def admin_user_detail(uid):
     _, err = _require_admin()
     if err: return err
 
-    u = User.query.get(uid)
+    u = db.session.get(User, uid)
     if not u: return jsonify({'error': 'Usuário não encontrado'}), 404
 
     sub = u.subscription
@@ -287,7 +296,7 @@ def admin_edit_subscription(uid):
 
     data   = request.get_json() or {}
     action = data.get('action')
-    target = User.query.get(uid)
+    target = db.session.get(User, uid)
     if not target: return jsonify({'error': 'Usuário não encontrado'}), 404
 
     sub = target.subscription
@@ -340,7 +349,7 @@ def admin_reset_password_for_user(uid):
     admin, err = _require_admin()
     if err: return err
 
-    target = User.query.get(uid)
+    target = db.session.get(User, uid)
     if not target: return jsonify({'error': 'Usuário não encontrado'}), 404
 
     import secrets, hashlib
@@ -381,7 +390,7 @@ def admin_ban_user(uid):
     admin, err = _require_admin()
     if err: return err
 
-    target = User.query.get(uid)
+    target = db.session.get(User, uid)
     if not target: return jsonify({'error': 'Usuário não encontrado'}), 404
     if target.is_admin: return jsonify({'error': 'Não é possível banir um admin'}), 400
 
@@ -409,7 +418,7 @@ def admin_delete_user(uid):
     admin, err = _require_admin()
     if err: return err
 
-    target = User.query.get(uid)
+    target = db.session.get(User, uid)
     if not target: return jsonify({'error': 'Usuário não encontrado'}), 404
     if target.is_admin: return jsonify({'error': 'Não é possível deletar um admin'}), 400
 
@@ -428,7 +437,7 @@ def admin_impersonate(uid):
     admin, err = _require_admin()
     if err: return err
 
-    target = User.query.get(uid)
+    target = db.session.get(User, uid)
     if not target: return jsonify({'error': 'Usuário não encontrado'}), 404
 
     secret  = os.environ.get('JWT_SECRET_KEY', 'dev-only-jwt-not-for-production')
@@ -474,18 +483,36 @@ def admin_push_stats():
     _, err = _require_admin()
     if err: return err
 
+    total_users = User.query.count()
     total = User.query.filter(User.push_token != None, User.push_token != '').count()
+    pro_total = db.session.query(User).join(Subscription).filter(
+        Subscription.plan == 'pro',
+        Subscription.status.in_(['active', 'trial', 'lifetime'])
+    ).count()
     pro   = db.session.query(User).join(Subscription).filter(
         User.push_token != None, User.push_token != '',
         Subscription.plan == 'pro',
         Subscription.status.in_(['active', 'trial', 'lifetime'])
     ).count()
+    expired_total = db.session.query(User).join(Subscription).filter(
+        Subscription.status == 'expired'
+    ).count()
     expired = db.session.query(User).join(Subscription).filter(
         User.push_token != None, User.push_token != '',
         Subscription.status == 'expired'
     ).count()
+    free_total = max(total_users - pro_total - expired_total, 0)
     free = total - pro - expired
-    return jsonify({'total': total, 'pro': pro, 'free': free if free > 0 else 0, 'expired': expired})
+    return jsonify({
+        'total': total,
+        'pro': pro,
+        'free': free if free > 0 else 0,
+        'expired': expired,
+        'without_token': max(total_users - total, 0),
+        'pro_without_token': max(pro_total - pro, 0),
+        'free_without_token': max(free_total - (free if free > 0 else 0), 0),
+        'expired_without_token': max(expired_total - expired, 0),
+    })
 
 
 @admin_bp.route('/api/admin/push/send', methods=['POST'])
@@ -504,27 +531,39 @@ def admin_push_send():
         return jsonify({'error': 'Título e mensagem são obrigatórios'}), 400
 
     tokens = []
+    segment_total = 0
+    without_token = 0
     if token:
         tokens = [token]
     else:
-        q = User.query.filter(User.push_token != None, User.push_token != '')
+        base_q = User.query
         if segment == 'pro':
-            q = q.join(Subscription).filter(
+            base_q = base_q.join(Subscription).filter(
                 Subscription.plan == 'pro',
                 Subscription.status.in_(['active', 'trial', 'lifetime'])
             )
         elif segment == 'free':
-            q = q.outerjoin(Subscription).filter(
+            base_q = base_q.outerjoin(Subscription).filter(
                 db.or_(Subscription.plan == 'free', Subscription.plan == None, Subscription.status == 'free')
             )
         elif segment == 'expired':
-            q = q.join(Subscription).filter(
+            base_q = base_q.join(Subscription).filter(
                 Subscription.status == 'expired'
             )
-        tokens = [u.push_token for u in q.all() if u.push_token]
+        segment_total = base_q.count()
+        users = base_q.filter(User.push_token != None, User.push_token != '').all()
+        without_token = max(segment_total - len(users), 0)
+        tokens = list({u.push_token for u in users if u.push_token})
 
     if not tokens:
-        return jsonify({'ok': True, 'sent': 0, 'note': 'Nenhum token encontrado para este segmento.'})
+        return jsonify({
+            'ok': True,
+            'sent': 0,
+            'total_tokens': 0,
+            'segment_total_users': segment_total,
+            'without_token': without_token,
+            'note': 'Nenhum token encontrado para este segmento.'
+        })
 
     sent, errors = 0, []
     for i in range(0, len(tokens), 100):
@@ -543,7 +582,14 @@ def admin_push_send():
             errors.append(str(e))
 
     _log(admin, 'push_sent', detail=f'"{title}" seg={segment} sent={sent}')
-    return jsonify({'ok': True, 'sent': sent, 'total_tokens': len(tokens), 'errors': errors})
+    return jsonify({
+        'ok': True,
+        'sent': sent,
+        'total_tokens': len(tokens),
+        'segment_total_users': segment_total,
+        'without_token': without_token,
+        'errors': errors
+    })
 
 
 # ── Config & Manutenção ────────────────────────────────────────────────────────
@@ -560,6 +606,7 @@ def admin_get_config():
         'maintenance_mode':  _get_config('maintenance_mode', 'false').lower() == 'true',
         'maintenance_msg':   _get_config('maintenance_msg', 'App em manutenção. Voltamos em breve! 🔧'),
         'maintenance_eta':   _get_config('maintenance_eta', ''),
+        'online_window_seconds': int(_get_config('online_window_seconds', os.environ.get('ONLINE_WINDOW_SECONDS', '300')) or 300),
         'trial_days':        int(os.environ.get('TRIAL_DAYS', '7')),
         'plan_price':        float(os.environ.get('PLAN_PRICE', '12.90')),
         'plan_days':         int(os.environ.get('PLAN_DAYS', '30')),
@@ -577,11 +624,20 @@ def admin_set_config():
     if err: return err
 
     data    = request.get_json() or {}
-    allowed = ['app_version', 'min_version', 'maintenance_mode', 'maintenance_msg', 'maintenance_eta']
+    allowed = ['app_version', 'min_version', 'maintenance_mode', 'maintenance_msg', 'maintenance_eta', 'online_window_seconds']
     changed = []
     for key in allowed:
         if key in data:
-            _set_config(key, data[key])
+            if key == 'online_window_seconds':
+                try:
+                    secs = int(data[key])
+                except Exception:
+                    return jsonify({'error': 'online_window_seconds inválido'}), 400
+                if secs < 60 or secs > 3600:
+                    return jsonify({'error': 'online_window_seconds deve estar entre 60 e 3600'}), 400
+                _set_config(key, secs)
+            else:
+                _set_config(key, data[key])
             changed.append(key)
 
     if changed:
@@ -657,8 +713,8 @@ def admin_get_logs():
 
     result = []
     for log in logs:
-        admin_user  = User.query.get(log.admin_id)
-        target_user = User.query.get(log.target_id) if log.target_id else None
+        admin_user  = db.session.get(User, log.admin_id)
+        target_user = db.session.get(User, log.target_id) if log.target_id else None
         d = log.to_dict()
         d['admin_email']  = admin_user.email  if admin_user  else '?'
         d['target_email'] = target_user.email if target_user else None
@@ -699,7 +755,7 @@ def admin_export_logs_csv():
         def get_email(uid):
             if not uid: return ''
             if uid not in users_cache:
-                u = User.query.get(uid)
+                u = db.session.get(User, uid)
                 users_cache[uid] = u.email if u else '?'
             return users_cache[uid]
 
@@ -1249,7 +1305,7 @@ def admin_launch_trial_discount(uid):
     admin, err = _require_admin()
     if err: return err
 
-    target = User.query.get(uid)
+    target = db.session.get(User, uid)
     if not target:
         return jsonify({'error': 'Usuário não encontrado'}), 404
 
@@ -1321,6 +1377,63 @@ def admin_launch_trial_discount(uid):
         'coupon': coupon.to_dict(),
         'user': {'id': target.id, 'email': target.email, 'public_id': target.public_id},
         'push_sent': push_sent,
+    })
+
+
+@admin_bp.route('/api/admin/push/debug')
+@jwt_required
+def admin_push_debug():
+    _, err = _require_admin()
+    if err: return err
+
+    user_id_raw = (request.args.get('user_id') or '').strip()
+    public_id = (request.args.get('public_id') or '').strip().upper()
+    email = (request.args.get('email') or '').strip().lower()
+    target = None
+
+    if user_id_raw.isdigit():
+        target = db.session.get(User, int(user_id_raw))
+    elif public_id.startswith('MT-'):
+        try:
+            uid = int(public_id.split('-', 1)[1])
+            target = db.session.get(User, uid)
+        except Exception:
+            target = None
+    elif email:
+        target = User.query.filter_by(email=email).first()
+
+    if not target:
+        return jsonify({'error': 'Usuário não encontrado'}), 404
+
+    push_token = (target.push_token or '').strip()
+    token_masked = ''
+    if push_token:
+        token_masked = f'{push_token[:18]}...{push_token[-6:]}' if len(push_token) > 28 else push_token
+
+    now_ts = int(datetime.now(timezone.utc).timestamp())
+    online_window_seconds = int(_get_config('online_window_seconds', os.environ.get('ONLINE_WINDOW_SECONDS', '300')) or 300)
+    row = db.session.get(AppConfig, f'presence_user_{target.id}')
+    last_presence_ts = None
+    if row and row.value:
+        try:
+            last_presence_ts = int(float(row.value))
+        except Exception:
+            last_presence_ts = None
+    is_online = bool(last_presence_ts and (now_ts - last_presence_ts) <= online_window_seconds)
+    return jsonify({
+        'ok': True,
+        'user': {
+            'id': target.id,
+            'public_id': target.public_id,
+            'email': target.email,
+            'has_push_token': bool(push_token),
+            'push_token_masked': token_masked,
+        },
+        'presence': {
+            'last_presence_ts': last_presence_ts,
+            'is_online': is_online,
+            'online_window_seconds': online_window_seconds,
+        }
     })
 
 # ── ROUND 8: E-mail Campaigns (Automação) ──────────────────────────────────────

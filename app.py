@@ -132,6 +132,8 @@ _RATE_LIMITS = {
     'login':    (10, 300),   # 10 tentativas por 5 minutos
     'register': (5,  3600),  # 5 tentativas por hora
     'forgot':   (5,  3600),  # 5 tentativas por hora
+    'app_events': (120, 60), # 120 eventos por minuto por IP
+    'presence':   (240, 60), # 240 heartbeats por minuto por IP
 }
 
 def _get_real_ip() -> str:
@@ -284,6 +286,8 @@ def register():
 
 @app.route('/api/app/events', methods=['POST'])
 def app_events():
+    if not _check_rate_limit('app_events'):
+        return jsonify({'error': 'Muitas requisições de evento. Aguarde e tente novamente.'}), 429
     body = request.get_json() or {}
     event = str(body.get('event', '')).strip()
     payload = body.get('payload') if isinstance(body.get('payload'), dict) else {}
@@ -296,6 +300,8 @@ def app_events():
 @app.route('/api/app/presence', methods=['POST'])
 @jwt_required
 def app_presence():
+    if not _check_rate_limit('presence'):
+        return jsonify({'error': 'Muitas atualizações de presença. Aguarde alguns segundos.'}), 429
     user = current_user()
     if not user:
         return jsonify({'error': 'Usuário não encontrado'}), 404
