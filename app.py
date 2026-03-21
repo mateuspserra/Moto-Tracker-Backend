@@ -150,13 +150,14 @@ def _get_real_ip() -> str:
     return request.remote_addr or 'unknown'
 
 
-def _check_rate_limit(endpoint: str) -> bool:
+def _check_rate_limit(endpoint: str, subject: str = '') -> bool:
     import time
     from sqlalchemy import text
     ip = _get_real_ip()
     max_calls, window = _RATE_LIMITS.get(endpoint, (20, 60))
     now = time.time()
-    key = f"{ip}:{endpoint}"
+    subject_norm = (subject or '').strip().lower()
+    key = f"{ip}:{endpoint}:{subject_norm}" if subject_norm else f"{ip}:{endpoint}"
     try:
         with db.engine.connect() as conn:
             # Remove entradas expiradas
@@ -233,6 +234,8 @@ def login():
         data = LoginSchema(**(request.get_json() or {}))
     except ValidationError as e:
         return jsonify({'error': 'Dados inválidos', 'details': e.errors()}), 400
+    if not _check_rate_limit('login', data.email):
+        return jsonify({'error': 'Muitas tentativas para este usuário. Aguarde alguns minutos e tente novamente.'}), 429
     
     user = User.query.filter_by(email=data.email).first()
     if not user or not user.password_hash or not user.check_password(data.password):
@@ -247,6 +250,8 @@ def register():
         data = RegisterSchema(**(request.get_json() or {}))
     except ValidationError as e:
         return jsonify({'error': 'Dados inválidos', 'details': e.errors()}), 400
+    if not _check_rate_limit('register', data.email):
+        return jsonify({'error': 'Muitas tentativas para este email. Aguarde antes de tentar novamente.'}), 429
 
     # Email único
     if User.query.filter_by(email=data.email).first():
@@ -285,26 +290,30 @@ def register():
     return jsonify(user_response(user)), 201
 
 @app.route('/api/app/events', methods=['POST'])
+@jwt_required
 def app_events():
-    if not _check_rate_limit('app_events'):
+    user = current_user()
+    if not user:
+        return jsonify({'error': 'Usuário não encontrado'}), 404
+    if not _check_rate_limit('app_events', str(user.id)):
         return jsonify({'error': 'Muitas requisições de evento. Aguarde e tente novamente.'}), 429
     body = request.get_json() or {}
     event = str(body.get('event', '')).strip()
     payload = body.get('payload') if isinstance(body.get('payload'), dict) else {}
     if not event:
         return jsonify({'error': 'Evento inválido'}), 400
-    app.logger.info(f'[APP_EVENT] {event} payload={payload}')
+    app.logger.info(f'[APP_EVENT] user_id={user.id} event={event} payload={payload}')
     return jsonify({'ok': True})
 
 
 @app.route('/api/app/presence', methods=['POST'])
 @jwt_required
 def app_presence():
-    if not _check_rate_limit('presence'):
-        return jsonify({'error': 'Muitas atualizações de presença. Aguarde alguns segundos.'}), 429
     user = current_user()
     if not user:
         return jsonify({'error': 'Usuário não encontrado'}), 404
+    if not _check_rate_limit('presence', str(user.id)):
+        return jsonify({'error': 'Muitas atualizações de presença. Aguarde alguns segundos.'}), 429
     from models import AppConfig
     import time
     key = f'presence_user_{user.id}'
@@ -363,6 +372,8 @@ def forgot_password():
         data = ForgotPasswordSchema(**(request.get_json() or {}))
     except ValidationError as e:
         return jsonify({'error': 'Dados inválidos', 'details': e.errors()}), 400
+    if not _check_rate_limit('forgot', data.email):
+        return jsonify({'error': 'Muitas tentativas para este email. Aguarde antes de solicitar outro link.'}), 429
         
     user = User.query.filter_by(email=data.email).first()
     if user:
