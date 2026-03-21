@@ -156,6 +156,28 @@ def _resolve_coupon_price(coupon_code: str, base_price: float):
     return coupon, round(final_price, 2), None
 
 
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _to_utc_datetime(value):
+    if not value:
+        return None
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    if isinstance(value, date):
+        return datetime(value.year, value.month, value.day, tzinfo=timezone.utc)
+    return None
+
+
+def _get_subscription_base_datetime(expiry_date):
+    now = _utc_now()
+    expiry_dt = _to_utc_datetime(expiry_date)
+    if expiry_dt and expiry_dt > now:
+        return expiry_dt
+    return now
+
+
 # ── API: Cartão — cria Preapproval recorrente ─────────────────────────────────
 
 @subscription_bp.route('/api/subscription/create', methods=['POST'])
@@ -508,7 +530,7 @@ def _process_preapproval(preapproval_id):
     sub = get_or_create_subscription(user)
     sub.mp_subscription_id = preapproval_id
     sub.mp_payer_email     = payer_email
-    today = date.today()
+    now = _utc_now()
 
     if mp_status == 'authorized':
         # Nunca concede trial via webhook de cartão — trial já foi dado no cadastro.
@@ -516,13 +538,13 @@ def _process_preapproval(preapproval_id):
         # Caso contrário, ativa por plan_days() a partir de hoje.
         already_active = (
             sub.status in ('trial', 'active')
-            and sub.expiry_date
-            and sub.expiry_date > today
+            and _to_utc_datetime(sub.expiry_date)
+            and _to_utc_datetime(sub.expiry_date) > now
         )
         if not already_active:
             sub.plan        = 'pro'
             sub.status      = 'active'
-            sub.expiry_date = today + timedelta(days=plan_days())
+            sub.expiry_date = now + timedelta(days=plan_days())
             current_app.logger.info(
                 'Cartao autorizado — Pro ativado: user={} ate {}'.format(user_id, sub.expiry_date)
             )
@@ -574,14 +596,14 @@ def _process_payment(payment_id):
         return
 
     sub   = get_or_create_subscription(user)
-    today = date.today()
+    now = _utc_now()
 
     if mp_status == 'approved':
-        base = sub.expiry_date if (sub.expiry_date and sub.expiry_date > today) else today
+        base = _get_subscription_base_datetime(sub.expiry_date)
         sub.plan              = 'pro'
         sub.status            = 'active'
         sub.expiry_date       = base + timedelta(days=plan_days())
-        sub.last_payment_date = today
+        sub.last_payment_date = now.date()
         sub.mp_payer_email    = payer_email
         current_app.logger.info(
             'Pagamento aprovado ({}) user={} R${} ate {}'.format(
@@ -741,8 +763,7 @@ def admin_activate():
         return jsonify({'error': 'Usuario nao encontrado'}), 404
 
     sub   = get_or_create_subscription(target)
-    today = date.today()
-    base  = sub.expiry_date if (sub.expiry_date and sub.expiry_date > today) else today
+    base  = _get_subscription_base_datetime(sub.expiry_date)
     sub.plan        = 'pro'
     sub.status      = 'active'
     sub.expiry_date = base + timedelta(days=days)
