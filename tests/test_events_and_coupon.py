@@ -25,9 +25,9 @@ class EventsAndCouponTestCase(unittest.TestCase):
         mock_query = MagicMock()
         mock_query.filter_by.return_value.first.return_value = None
         with app.app_context():
-            with patch('routes.subscription._get_user_from_request', return_value=(object(), None)):
+            with patch('routes.subscription.current_user', return_value=SimpleNamespace(id=1)):
                 with patch('routes.subscription.Coupon.query', mock_query):
-                    response = self.client.post('/api/subscription/validate-coupon', json={'code': 'INVALIDO'})
+                    response = self.client.post('/api/subscription/validate-coupon', json={'code': 'INVALIDO'}, headers=self.auth_headers)
         self.assertEqual(response.status_code, 400)
         payload = response.get_json()
         self.assertEqual(payload.get('error'), 'Cupom inválido ou inativo')

@@ -20,10 +20,10 @@ import json
 import hmac
 import hashlib
 import requests
-import jwt as pyjwt
 from datetime import date, timedelta, datetime, timezone
 from flask import Blueprint, jsonify, request, current_app
 from models import db, User, Subscription, Coupon, AppConfig
+from auth import jwt_required, current_user
 
 subscription_bp = Blueprint('subscription', __name__)
 
@@ -50,29 +50,10 @@ def mp_headers():
     }
 
 
-# ── JWT helper centralizado ────────────────────────────────────────────────────
-
-def _get_user_from_request():
-    """
-    Extrai e valida o JWT do header Authorization.
-    Retorna (User, None) em sucesso ou (None, response_tuple) em falha.
-    Único ponto de decode JWT neste blueprint — elimina repetição e garante
-    que mudanças na chave ou algoritmo só precisam ser feitas aqui.
-    """
-    auth = request.headers.get('Authorization', '')
-    if not auth.startswith('Bearer '):
-        return None, (jsonify({'error': 'Nao autenticado'}), 401)
-    try:
-        secret  = os.environ.get('JWT_SECRET_KEY', 'dev-only-jwt-not-for-production')
-        payload = pyjwt.decode(auth.split(' ', 1)[1], secret, algorithms=['HS256'])
-        uid     = payload['user_id']
-    except pyjwt.ExpiredSignatureError:
-        return None, (jsonify({'error': 'Token expirado'}), 401)
-    except Exception:
-        return None, (jsonify({'error': 'Token invalido'}), 401)
-    user = db.session.get(User, uid)
+def _require_user():
+    user = current_user()
     if not user:
-        return None, (jsonify({'error': 'Usuario nao encontrado'}), 404)
+        return None, (jsonify({'error': 'Usuário não encontrado'}), 404)
     return user, None
 
 
@@ -181,13 +162,14 @@ def _get_subscription_base_datetime(expiry_date):
 # ── API: Cartão — cria Preapproval recorrente ─────────────────────────────────
 
 @subscription_bp.route('/api/subscription/create', methods=['POST'])
+@jwt_required
 def create_card_subscription():
     """
     Cria Preapproval recorrente mensal.
     O trial já foi concedido no cadastro — não duplica aqui.
     Retorna init_point para redirecionar ao checkout do MP.
     """
-    user, err = _get_user_from_request()
+    user, err = _require_user()
     if err:
         return err
 
@@ -283,12 +265,13 @@ def create_card_subscription():
 # ── API: Pix — cria pagamento único ───────────────────────────────────────────
 
 @subscription_bp.route('/api/subscription/pix', methods=['POST'])
+@jwt_required
 def create_pix_payment():
     """
     Cria pagamento Pix via /v1/payments.
     Retorna qr_code e qr_base64.
     """
-    user, err = _get_user_from_request()
+    user, err = _require_user()
     if err:
         return err
         
@@ -387,8 +370,9 @@ def create_pix_payment():
 # ── API: Cupons — validação  ──────────────────────────────────────────────────
 
 @subscription_bp.route('/api/subscription/validate-coupon', methods=['POST'])
+@jwt_required
 def validate_coupon():
-    _, err = _get_user_from_request()
+    _, err = _require_user()
     if err:
         return err
 
@@ -421,9 +405,10 @@ def validate_coupon():
     })
 
 @subscription_bp.route('/api/subscription/pix/status/<int:payment_id>')
+@jwt_required
 def pix_payment_status(payment_id):
     """Consultado pelo frontend a cada 5s para detectar confirmação do Pix."""
-    _, err = _get_user_from_request()
+    _, err = _require_user()
     if err:
         return err
 
@@ -627,8 +612,9 @@ def _process_payment(payment_id):
 # ── API: status da assinatura ──────────────────────────────────────────────────
 
 @subscription_bp.route('/api/subscription/status')
+@jwt_required
 def subscription_status():
-    user, err = _get_user_from_request()
+    user, err = _require_user()
     if err:
         return err
     sub = get_or_create_subscription(user)
@@ -653,9 +639,10 @@ def subscription_status():
 # ── API: cancelar assinatura por cartão ──────────────────────────────────────
 
 @subscription_bp.route('/api/subscription/cancel', methods=['POST'])
+@jwt_required
 def cancel_subscription():
     """Cancela o Preapproval no MP. Acesso continua até fim do período pago."""
-    user, err = _get_user_from_request()
+    user, err = _require_user()
     if err:
         return err
 
@@ -691,8 +678,9 @@ def cancel_subscription():
 # ── Debug: diagnóstico de configuração (somente admin) ───────────────────────
 
 @subscription_bp.route('/api/subscription/debug')
+@jwt_required
 def debug_config():
-    user, err = _get_user_from_request()
+    user, err = _require_user()
     if err:
         return err
     if not user.is_admin:
@@ -742,59 +730,3 @@ def debug_config():
         result['mp_conexao'] = 'Token ausente — nao testado'
 
     return jsonify(result)
-
-
-# ── Admin: ativar Pro manualmente ─────────────────────────────────────────────
-
-@subscription_bp.route('/api/admin/subscription/activate', methods=['POST'])
-def admin_activate():
-    user, err = _get_user_from_request()
-    if err:
-        return err
-    if not user.is_admin:
-        return jsonify({'error': 'Acesso negado'}), 403
-
-    data      = request.get_json() or {}
-    target_id = data.get('user_id')
-    days      = int(data.get('days', plan_days()))
-
-    target = db.session.get(User, target_id)
-    if not target:
-        return jsonify({'error': 'Usuario nao encontrado'}), 404
-
-    sub   = get_or_create_subscription(target)
-    base  = _get_subscription_base_datetime(sub.expiry_date)
-    sub.plan        = 'pro'
-    sub.status      = 'active'
-    sub.expiry_date = base + timedelta(days=days)
-    db.session.commit()
-
-    current_app.logger.info(
-        'Admin {} ativou Pro para {} por {} dias'.format(user.email, target.email, days)
-    )
-    return jsonify({'ok': True, 'expiry_date': sub.expiry_date.isoformat()})
-
-
-@subscription_bp.route('/api/admin/subscription/revoke', methods=['POST'])
-def admin_revoke():
-    user, err = _get_user_from_request()
-    if err:
-        return err
-    if not user.is_admin:
-        return jsonify({'error': 'Acesso negado'}), 403
-
-    data      = request.get_json() or {}
-    target_id = data.get('user_id')
-
-    target = db.session.get(User, target_id)
-    if not target:
-        return jsonify({'error': 'Usuario nao encontrado'}), 404
-
-    sub = get_or_create_subscription(target)
-    sub.plan        = 'free'
-    sub.status      = 'free'
-    sub.expiry_date = None
-    db.session.commit()
-
-    current_app.logger.info('Admin {} revogou Pro de {}'.format(user.email, target.email))
-    return jsonify({'ok': True})
