@@ -21,7 +21,12 @@ def _jwt_secret() -> str:
 
 
 def make_token(user_id: int) -> str:
-    expiry_days = int(os.environ.get('JWT_EXPIRY_DAYS', '30'))
+    try:
+        expiry_days = int(os.environ.get('JWT_EXPIRY_DAYS', '30'))
+    except ValueError:
+        expiry_days = 30
+    if expiry_days < 1:
+        expiry_days = 1
     payload = {
         'user_id': user_id,
         'exp': datetime.now(timezone.utc) + timedelta(days=expiry_days),
