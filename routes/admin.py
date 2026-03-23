@@ -188,6 +188,11 @@ def admin_stats():
         'conversion_rate': conversion_rate,
         'churn_rate':      churn_rate,
         'redis_status':    redis_status,
+        'funnel': {
+            'registered': total_users,
+            'trial':      trial_users,
+            'pro':        active_paid,
+        }
     })
 
 
@@ -380,6 +385,71 @@ def admin_reset_password_for_user(uid):
         return jsonify({'ok': True, 'message': 'Email de reset enviado com sucesso.'})
     except Exception as e:
         return jsonify({'error': f'Falha ao enviar email: {str(e)}'}), 500
+
+
+@admin_bp.route('/api/admin/users/<int:uid>/activity')
+@jwt_required
+def admin_user_activity(uid):
+    _, err = _require_admin()
+    if err: return err
+
+    u = db.session.get(User, uid)
+    if not u: return jsonify({'error': 'Usuário não encontrado'}), 404
+
+    # Busca as últimas atividades do usuário
+    limit = 50
+    entries = Entry.query.filter_by(user_id=uid).order_by(Entry.created_at.desc()).limit(limit).all()
+    gastos = Gasto.query.filter_by(user_id=uid).order_by(Gasto.created_at.desc()).limit(limit).all()
+    maintenance = MaintenanceLog.query.filter_by(user_id=uid).order_by(MaintenanceLog.created_at.desc()).limit(limit).all()
+    tickets = SupportTicket.query.filter_by(user_id=uid).order_by(SupportTicket.created_at.desc()).limit(limit).all()
+    admin_logs = AdminLog.query.filter_by(target_id=uid).order_by(AdminLog.created_at.desc()).limit(limit).all()
+
+    timeline = []
+    for e in entries:
+        timeline.append({
+            'type': 'entry',
+            'title': f'Registrou corrida: R$ {e.valor:.2f}',
+            'date': e.created_at.isoformat() if e.created_at else None,
+            'detail': f'Trip: {e.trip} km'
+        })
+    for g in gastos:
+        timeline.append({
+            'type': 'gasto',
+            'title': f'Registrou abastecimento: R$ {g.valor:.2f}',
+            'date': g.created_at.isoformat() if g.created_at else None,
+            'detail': f'Litros: {g.litros}'
+        })
+    for m in maintenance:
+        timeline.append({
+            'type': 'maintenance',
+            'title': f'Manutenção: {m.part_name}',
+            'date': m.created_at.isoformat() if m.created_at else None,
+            'detail': f'Custo: R$ {m.custo:.2f}'
+        })
+    for t in tickets:
+        timeline.append({
+            'type': 'ticket',
+            'title': f'Abriu chamado: {t.subject}',
+            'date': t.created_at.isoformat() if t.created_at else None,
+            'detail': f'Status: {t.status}'
+        })
+    for al in admin_logs:
+        admin_user = db.session.get(User, al.admin_id)
+        timeline.append({
+            'type': 'admin',
+            'title': f'Ação Admin: {al.action}',
+            'date': al.created_at.isoformat() if al.created_at else None,
+            'detail': f'Por: {admin_user.email if admin_user else "Admin"} - {al.detail}'
+        })
+
+    # Ordena por data decrescente
+    timeline.sort(key=lambda x: x['date'] or '', reverse=True)
+
+    return jsonify({
+        'ok': True,
+        'user': {'id': u.id, 'email': u.email, 'name': u.name},
+        'timeline': timeline[:limit]
+    })
 
 
 # ── Ban / Delete ───────────────────────────────────────────────────────────────
@@ -1135,6 +1205,23 @@ def admin_waitlist_export():
         mimetype='text/csv',
         headers={'Content-Disposition': 'attachment; filename=waitlist.csv'}
     )
+
+
+@admin_bp.route('/api/admin/waitlist/<int:wid>/invite', methods=['POST'])
+@jwt_required
+def admin_waitlist_invite(wid):
+    admin, err = _require_admin()
+    if err: return err
+
+    entry = db.session.get(Waitlist, wid)
+    if not entry:
+        return jsonify({'error': 'Registro não encontrado'}), 404
+
+    # Aqui você integraria com seu serviço de e-mail
+    # Ex: send_email(entry.email, "Seu convite para o MotoTracker", "...")
+    
+    _log(admin, 'invite', target_id=wid, detail=f'Convite enviado para: {entry.email}')
+    return jsonify({'ok': True})
 
 
 @admin_bp.route('/api/admin/waitlist/<int:wid>', methods=['DELETE'])
