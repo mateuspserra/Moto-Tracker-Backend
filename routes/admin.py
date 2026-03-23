@@ -1145,7 +1145,9 @@ def admin_waitlist_delete(wid):
     if not _HAS_WAITLIST:
         return jsonify({'error': 'Modelo Waitlist não encontrado'}), 501
 
-    entry = Waitlist.query.get_or_404(wid)
+    entry = db.session.get(Waitlist, wid)
+    if not entry:
+        return jsonify({'error': 'Registro não encontrado'}), 404
     db.session.delete(entry)
     db.session.commit()
     _log(admin, 'delete', detail=f'Waitlist removido: {entry.email}')
@@ -1506,7 +1508,9 @@ def admin_reply_ticket(ticket_id):
     if not msg_text:
         return jsonify({'error': 'Mensagem vazia'}), 400
         
-    t = SupportTicket.query.get_or_404(ticket_id)
+    t = db.session.get(SupportTicket, ticket_id)
+    if not t:
+        return jsonify({'error': 'Chamado não encontrado'}), 404
     
     msg = TicketMessage(
         ticket_id=t.id,
@@ -1545,7 +1549,9 @@ def admin_ticket_status(ticket_id):
     if new_status not in ['open', 'replied', 'closed']:
         return jsonify({'error': 'Status invalido'}), 400
         
-    t = SupportTicket.query.get_or_404(ticket_id)
+    t = db.session.get(SupportTicket, ticket_id)
+    if not t:
+        return jsonify({'error': 'Chamado não encontrado'}), 404
     t.status = new_status
     db.session.commit()
     

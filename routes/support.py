@@ -73,8 +73,8 @@ def reply_ticket_user(ticket_id):
     if not msg_text:
         return jsonify({'error': 'Mensagem inválida'}), 400
 
-    t = SupportTicket.query.filter_by(id=ticket_id, user_id=user.id).first()
-    if not t:
+    t = db.session.get(SupportTicket, ticket_id)
+    if not t or t.user_id != user.id:
         return jsonify({'error': 'Chamado não encontrado'}), 404
 
     msg = TicketMessage(
