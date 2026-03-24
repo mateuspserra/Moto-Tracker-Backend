@@ -21,7 +21,7 @@ import json
 import urllib.request
 from datetime import datetime, timezone, date, timedelta
 from flask import Blueprint, jsonify, request, current_app, Response, stream_with_context
-from models import db, User, Subscription, Entry, Gasto, DeviceTrial, AdminLog, AppConfig, Coupon, EmailCampaign, SupportTicket, TicketMessage
+from models import db, User, Subscription, Entry, Gasto, MaintenanceLog, DeviceTrial, AdminLog, AppConfig, Coupon, EmailCampaign, SupportTicket, TicketMessage
 import jwt as pyjwt
 
 # Importar Waitlist apenas se o modelo existir (compatibilidade)
