@@ -21,7 +21,7 @@ def _jwt_secret() -> str:
 
 
 def _admin_bypass_auth_enabled() -> bool:
-    return os.environ.get('ADMIN_BYPASS_AUTH', 'true').strip().lower() in ('1', 'true', 'yes', 'on')
+    return os.environ.get('ADMIN_BYPASS_AUTH', 'false').strip().lower() in ('1', 'true', 'yes', 'on')
 
 
 def _resolve_bypass_admin_id():
