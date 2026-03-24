@@ -5,6 +5,7 @@ from app import app
 from auth import make_token
 from datetime import date, datetime, timezone, timedelta
 from types import SimpleNamespace
+import routes.admin as admin_routes
 import routes.subscription as subscription
 
 
@@ -70,6 +71,38 @@ class EventsAndCouponTestCase(unittest.TestCase):
         self.assertEqual(fake_sub.status, 'active')
         self.assertEqual(fake_sub.plan, 'pro')
         self.assertIsNotNone(fake_sub.expiry_date)
+
+    def test_admin_user_activity_returns_200(self):
+        def build_query(results):
+            query = MagicMock()
+            query.filter_by.return_value.order_by.return_value.limit.return_value.all.return_value = results
+            return query
+
+        admin_user = SimpleNamespace(id=1, is_admin=True, email='admin@test.com')
+        target_user = SimpleNamespace(id=5, email='user@test.com', name='Usuário Teste')
+
+        def session_get(model, identifier):
+            if identifier == 5:
+                return target_user
+            if identifier == 1:
+                return admin_user
+            return None
+
+        with app.app_context():
+            with patch('routes.admin.current_user', return_value=admin_user):
+                with patch('routes.admin.db.session.get', side_effect=session_get):
+                    with patch.object(admin_routes.Entry, 'query', build_query([])):
+                        with patch.object(admin_routes.Gasto, 'query', build_query([])):
+                            with patch.object(admin_routes.MaintenanceLog, 'query', build_query([])):
+                                with patch.object(admin_routes.SupportTicket, 'query', build_query([])):
+                                    with patch.object(admin_routes.AdminLog, 'query', build_query([])):
+                                        response = self.client.get('/api/admin/users/5/activity', headers=self.auth_headers)
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.get_json()
+        self.assertTrue(payload.get('ok'))
+        self.assertEqual(payload.get('user', {}).get('id'), 5)
+        self.assertEqual(payload.get('timeline'), [])
 
 
 if __name__ == '__main__':
