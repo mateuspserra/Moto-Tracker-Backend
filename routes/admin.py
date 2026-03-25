@@ -1578,10 +1578,31 @@ def admin_get_tickets():
     res = []
     for t in tickets:
         data = t.to_dict()
-        data['messages'] = [m.to_dict() for m in t.messages]
+        data['messages'] = [
+            m.to_dict()
+            for m in sorted(t.messages, key=lambda item: item.created_at or datetime.min.replace(tzinfo=timezone.utc))
+        ]
         res.append(data)
         
     return jsonify({'ok': True, 'tickets': res})
+
+
+@admin_bp.route('/api/admin/tickets/<int:ticket_id>', methods=['GET'])
+@jwt_required
+def admin_get_ticket(ticket_id):
+    _, err = _require_admin()
+    if err: return err
+
+    ticket = db.session.get(SupportTicket, ticket_id)
+    if not ticket:
+        return jsonify({'error': 'Chamado não encontrado'}), 404
+
+    data = ticket.to_dict()
+    data['messages'] = [
+        m.to_dict()
+        for m in sorted(ticket.messages, key=lambda item: item.created_at or datetime.min.replace(tzinfo=timezone.utc))
+    ]
+    return jsonify({'ok': True, 'ticket': data})
 
 @admin_bp.route('/api/admin/tickets/<int:ticket_id>/reply', methods=['POST'])
 @jwt_required
