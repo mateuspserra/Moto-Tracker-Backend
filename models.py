@@ -317,6 +317,7 @@ class SupportTicket(db.Model):
         return {
             'id':          self.id,
             'user_id':     self.user_id,
+            'user_name':   self.user.name if self.user else '',
             'public_id':   self.user.public_id if self.user else '',
             'user_email':  self.user.email if self.user else '',
             'subject':     self.subject,

@@ -11,6 +11,15 @@ from auth import jwt_required, current_user
 support_bp = Blueprint('support_bp', __name__)
 
 
+def _ticket_payload(ticket):
+    data = ticket.to_dict()
+    data['messages'] = [
+        message.to_dict()
+        for message in sorted(ticket.messages, key=lambda item: item.created_at or datetime.min)
+    ]
+    return data
+
+
 @support_bp.route('/api/support/tickets', methods=['POST'])
 @jwt_required
 def create_ticket():
@@ -52,15 +61,17 @@ def get_user_tickets():
     """(MOBILE APP) Lista os tickets do próprio usuário logado"""
     user = current_user()
     tickets = SupportTicket.query.filter_by(user_id=user.id).order_by(SupportTicket.created_at.desc()).all()
-    
-    res = []
-    for t in tickets:
-        data = t.to_dict()
-        # Anexa todas as mensagens do ticket
-        data['messages'] = [m.to_dict() for m in t.messages]
-        res.append(data)
-        
-    return jsonify({'ok': True, 'tickets': res})
+    return jsonify({'ok': True, 'tickets': [_ticket_payload(ticket) for ticket in tickets]})
+
+
+@support_bp.route('/api/support/tickets/<int:ticket_id>', methods=['GET'])
+@jwt_required
+def get_user_ticket(ticket_id):
+    user = current_user()
+    ticket = SupportTicket.query.filter_by(id=ticket_id, user_id=user.id).first()
+    if not ticket:
+        return jsonify({'error': 'Chamado não encontrado'}), 404
+    return jsonify({'ok': True, 'ticket': _ticket_payload(ticket)})
 
 
 @support_bp.route('/api/support/tickets/<int:ticket_id>/reply', methods=['POST'])

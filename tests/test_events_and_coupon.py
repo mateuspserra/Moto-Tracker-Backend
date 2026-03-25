@@ -6,6 +6,7 @@ from auth import make_token
 from datetime import date, datetime, timezone, timedelta
 from types import SimpleNamespace
 import routes.admin as admin_routes
+import routes.support as support_routes
 import routes.subscription as subscription
 
 
@@ -103,6 +104,77 @@ class EventsAndCouponTestCase(unittest.TestCase):
         self.assertTrue(payload.get('ok'))
         self.assertEqual(payload.get('user', {}).get('id'), 5)
         self.assertEqual(payload.get('timeline'), [])
+
+    def test_support_ticket_detail_returns_messages_and_identity(self):
+        fake_ticket = MagicMock()
+        fake_ticket.to_dict.return_value = {
+            'id': 9,
+            'user_id': 5,
+            'user_name': 'Mateus',
+            'public_id': 'MT-00005',
+            'user_email': 'mateus@test.com',
+            'subject': 'Ajuda',
+            'status': 'open',
+        }
+        older_message = SimpleNamespace(
+            id=1,
+            sender='user',
+            message='Primeira mensagem',
+            created_at=datetime(2026, 3, 20, 9, 0, tzinfo=timezone.utc),
+            to_dict=lambda: {'id': 1, 'sender': 'user', 'message': 'Primeira mensagem'},
+        )
+        newer_message = SimpleNamespace(
+            id=2,
+            sender='admin',
+            message='Resposta',
+            created_at=datetime(2026, 3, 20, 10, 0, tzinfo=timezone.utc),
+            to_dict=lambda: {'id': 2, 'sender': 'admin', 'message': 'Resposta'},
+        )
+        fake_ticket.messages = [newer_message, older_message]
+
+        with app.app_context():
+            with patch('routes.support.current_user', return_value=SimpleNamespace(id=5)):
+                with patch.object(support_routes.SupportTicket, 'query') as ticket_query:
+                    ticket_query.filter_by.return_value.first.return_value = fake_ticket
+                    response = self.client.get('/api/support/tickets/9', headers=self.auth_headers)
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.get_json()
+        self.assertTrue(payload.get('ok'))
+        self.assertEqual(payload.get('ticket', {}).get('public_id'), 'MT-00005')
+        self.assertEqual([item.get('id') for item in payload.get('ticket', {}).get('messages', [])], [1, 2])
+
+    def test_admin_ticket_detail_returns_user_identification(self):
+        fake_ticket = MagicMock()
+        fake_ticket.to_dict.return_value = {
+            'id': 11,
+            'user_id': 6,
+            'user_name': 'Usuário Teste',
+            'public_id': 'MT-00006',
+            'user_email': 'user@test.com',
+            'subject': 'Pagamento',
+            'status': 'replied',
+        }
+        fake_ticket.messages = [
+            SimpleNamespace(
+                id=4,
+                sender='user',
+                message='Oi',
+                created_at=datetime(2026, 3, 20, 11, 0, tzinfo=timezone.utc),
+                to_dict=lambda: {'id': 4, 'sender': 'user', 'message': 'Oi'},
+            )
+        ]
+
+        with app.app_context():
+            with patch('routes.admin.current_user', return_value=SimpleNamespace(id=1, is_admin=True, email='admin@test.com')):
+                with patch('routes.admin.db.session.get', return_value=fake_ticket):
+                    response = self.client.get('/api/admin/tickets/11', headers=self.auth_headers)
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.get_json()
+        self.assertTrue(payload.get('ok'))
+        self.assertEqual(payload.get('ticket', {}).get('user_name'), 'Usuário Teste')
+        self.assertEqual(payload.get('ticket', {}).get('user_email'), 'user@test.com')
 
 
 if __name__ == '__main__':
