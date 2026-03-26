@@ -107,6 +107,9 @@ def admin_stats():
     trial_users   = Subscription.query.filter_by(status='trial').count()
     expired_users = Subscription.query.filter_by(status='expired').count()
     banned_users  = Subscription.query.filter_by(status='banned').count()
+    support_open_tickets = SupportTicket.query.filter_by(status='open').count()
+    support_replied_tickets = SupportTicket.query.filter_by(status='replied').count()
+    support_active_tickets = support_open_tickets + support_replied_tickets
 
     week_ago    = datetime.now(timezone.utc) - timedelta(days=7)
     today_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
@@ -185,6 +188,9 @@ def admin_stats():
         'offline_users':   offline_users,
         'online_window_seconds': online_window_seconds,
         'waitlist_total':  waitlist_total,
+        'support_active_tickets': support_active_tickets,
+        'support_open_tickets': support_open_tickets,
+        'support_replied_tickets': support_replied_tickets,
         'conversion_rate': conversion_rate,
         'churn_rate':      churn_rate,
         'redis_status':    redis_status,
