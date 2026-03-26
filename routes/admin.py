@@ -939,8 +939,11 @@ def admin_deploy():
     branch  = data.get('branch', 'production').strip()
     version_bump = (data.get('version_bump') or '').strip().lower()
 
-    if version_bump not in ('major', 'minor', 'patch'):
-        return jsonify({'error': 'Selecione o tipo de versão: major, minor ou patch.'}), 400
+    if version_bump not in ('major', 'minor', 'patch', 'none'):
+        return jsonify({'error': 'Selecione o tipo de versão: major, minor, patch ou none.'}), 400
+
+    # Versão personalizada (override manual — permite voltar para versão anterior)
+    target_version = (data.get('target_version') or '').strip()
 
     # Each branch keeps its own independent SemVer counter
     version_key = 'app_version' if branch == 'production' else 'app_version_preview'
@@ -948,8 +951,19 @@ def admin_deploy():
         _get_config(version_key, os.environ.get('APP_VERSION', '1.0.0')),
         '1.0.0'
     )
-    deployed_version = _bump_semver(current_version, version_bump)
-    next_version_suggestion = _bump_semver(deployed_version, version_bump)
+
+    if target_version:
+        # Override manual: valida e usa a versão informada diretamente
+        if not _SEMVER_RE.match(target_version):
+            return jsonify({'error': f'Versão personalizada inválida: use o formato X.Y.Z'}), 400
+        deployed_version = _normalize_semver(target_version, current_version)
+    elif version_bump == 'none':
+        # Manter versão atual — apenas republica sem avançar o contador
+        deployed_version = current_version
+    else:
+        deployed_version = _bump_semver(current_version, version_bump)
+
+    next_version_suggestion = _bump_semver(deployed_version, 'patch') if version_bump != 'none' else current_version
 
     github_token = os.environ.get('GITHUB_ACTIONS_TOKEN', '')
     github_repo  = os.environ.get('GITHUB_REPO', 'mateuspserra/frontend')
@@ -977,7 +991,9 @@ def admin_deploy():
         with urllib.request.urlopen(req, timeout=15) as resp:
             status = resp.status
 
-        _set_config(version_key, deployed_version)
+        # Só persiste a versão se ela realmente mudou
+        if deployed_version != current_version:
+            _set_config(version_key, deployed_version)
         _set_config(f'latest_update_message_{branch}', message)
         _log(
             admin,
