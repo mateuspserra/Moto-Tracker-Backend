@@ -105,6 +105,62 @@ class EventsAndCouponTestCase(unittest.TestCase):
         self.assertEqual(payload.get('user', {}).get('id'), 5)
         self.assertEqual(payload.get('timeline'), [])
 
+    def test_admin_stats_includes_support_counts(self):
+        admin_user = SimpleNamespace(id=1, is_admin=True, email='admin@test.com')
+
+        user_query = MagicMock()
+        user_query.count.return_value = 10
+        user_query.filter.return_value.count.side_effect = [2, 1, 7]
+
+        subscription_query = MagicMock()
+        subscription_query.filter.return_value.count.return_value = 3
+
+        def subscription_filter_by_side_effect(**kwargs):
+            mapping = {
+                ('trial',): 2,
+                ('expired',): 1,
+                ('banned',): 0,
+            }
+            key = tuple(kwargs.values())
+            query = MagicMock()
+            query.count.return_value = mapping.get(key, 0)
+            return query
+
+        subscription_query.filter_by.side_effect = subscription_filter_by_side_effect
+
+        support_query = MagicMock()
+
+        def support_filter_by_side_effect(**kwargs):
+            mapping = {
+                ('open',): 4,
+                ('replied',): 3,
+            }
+            key = tuple(kwargs.values())
+            query = MagicMock()
+            query.count.return_value = mapping.get(key, 0)
+            return query
+
+        support_query.filter_by.side_effect = support_filter_by_side_effect
+
+        app_config_query = MagicMock()
+        app_config_query.filter.return_value.all.return_value = []
+
+        with app.app_context():
+            with patch('routes.admin.current_user', return_value=admin_user):
+                with patch.object(admin_routes.User, 'query', user_query):
+                    with patch.object(admin_routes.Subscription, 'query', subscription_query):
+                        with patch.object(admin_routes.SupportTicket, 'query', support_query):
+                            with patch.object(admin_routes.AppConfig, 'query', app_config_query):
+                                with patch('routes.admin._HAS_WAITLIST', False):
+                                    with patch('routes.admin._get_config', return_value='300'):
+                                        response = self.client.get('/api/admin/stats', headers=self.auth_headers)
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.get_json()
+        self.assertEqual(payload.get('support_open_tickets'), 4)
+        self.assertEqual(payload.get('support_replied_tickets'), 3)
+        self.assertEqual(payload.get('support_active_tickets'), 7)
+
     def test_support_ticket_detail_returns_messages_and_identity(self):
         fake_ticket = MagicMock()
         fake_ticket.to_dict.return_value = {
