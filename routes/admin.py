@@ -18,6 +18,7 @@ import os
 import io
 import csv
 import json
+import re
 import urllib.request
 from datetime import datetime, timezone, date, timedelta
 from flask import Blueprint, jsonify, request, current_app, Response, stream_with_context
@@ -88,6 +89,37 @@ def _set_config(key, value):
         row = AppConfig(key=key, value=str(value))
         db.session.add(row)
     db.session.commit()
+
+
+_SEMVER_RE = re.compile(r'^\s*(\d+)\.(\d+)\.(\d+)\s*$')
+
+
+def _normalize_semver(value, default='1.0.0'):
+    raw = str(value or '').strip()
+    match = _SEMVER_RE.match(raw)
+    if match:
+        major, minor, patch = (int(match.group(1)), int(match.group(2)), int(match.group(3)))
+        return f'{major}.{minor}.{patch}'
+
+    fallback = str(default or '1.0.0').strip()
+    fallback_match = _SEMVER_RE.match(fallback)
+    if fallback_match:
+        major, minor, patch = (
+            int(fallback_match.group(1)),
+            int(fallback_match.group(2)),
+            int(fallback_match.group(3)),
+        )
+        return f'{major}.{minor}.{patch}'
+    return '1.0.0'
+
+
+def _bump_semver(version, bump_kind):
+    major, minor, patch = [int(x) for x in str(version).split('.')]
+    if bump_kind == 'major':
+        return f'{major + 1}.0.0'
+    if bump_kind == 'minor':
+        return f'{major}.{minor + 1}.0'
+    return f'{major}.{minor}.{patch + 1}'
 
 
 # ── Dashboard stats ────────────────────────────────────────────────────────────
@@ -904,6 +936,17 @@ def admin_deploy():
     data    = request.get_json() or {}
     message = data.get('message', 'Atualização via painel admin').strip()
     branch  = data.get('branch', 'production').strip()
+    version_bump = (data.get('version_bump') or '').strip().lower()
+
+    if version_bump not in ('major', 'minor', 'patch'):
+        return jsonify({'error': 'Selecione o tipo de versão: major, minor ou patch.'}), 400
+
+    current_version = _normalize_semver(
+        _get_config('app_version', os.environ.get('APP_VERSION', '1.0.0')),
+        '1.0.0'
+    )
+    deployed_version = _bump_semver(current_version, version_bump)
+    next_version_suggestion = _bump_semver(deployed_version, version_bump)
 
     github_token = os.environ.get('GITHUB_ACTIONS_TOKEN', '')
     github_repo  = os.environ.get('GITHUB_REPO', 'mateuspserra/frontend')
@@ -931,9 +974,23 @@ def admin_deploy():
         with urllib.request.urlopen(req, timeout=15) as resp:
             status = resp.status
 
+        _set_config('app_version', deployed_version)
         _set_config('latest_update_message', message)
-        _log(admin, 'deploy', detail=f'Deploy disparado: "{message}" → branch={branch}')
-        return jsonify({'ok': True, 'message': message, 'branch': branch, 'github_status': status})
+        _log(
+            admin,
+            'deploy',
+            detail=f'Deploy disparado: "{message}" → branch={branch} · bump={version_bump} · version={deployed_version}'
+        )
+        return jsonify({
+            'ok': True,
+            'message': message,
+            'branch': branch,
+            'version_bump': version_bump,
+            'previous_version': current_version,
+            'deployed_version': deployed_version,
+            'next_version_suggestion': next_version_suggestion,
+            'github_status': status
+        })
 
     except urllib.error.HTTPError as e:
         return jsonify({'error': f'GitHub API erro {e.code}: {e.read().decode()}'}), 500
