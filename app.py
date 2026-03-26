@@ -236,7 +236,7 @@ def login():
         return jsonify({'error': 'Dados inválidos', 'details': e.errors()}), 400
     if not _check_rate_limit('login', data.email):
         return jsonify({'error': 'Muitas tentativas para este usuário. Aguarde alguns minutos e tente novamente.'}), 429
-    
+
     user = User.query.filter_by(email=data.email).first()
     if not user or not user.password_hash or not user.check_password(data.password):
         return jsonify({'error': 'Email ou senha incorretos'}), 401
@@ -374,7 +374,7 @@ def forgot_password():
         return jsonify({'error': 'Dados inválidos', 'details': e.errors()}), 400
     if not _check_rate_limit('forgot', data.email):
         return jsonify({'error': 'Muitas tentativas para este email. Aguarde antes de solicitar outro link.'}), 429
-        
+
     user = User.query.filter_by(email=data.email).first()
     if user:
         import secrets, hashlib
@@ -409,7 +409,7 @@ def reset_password():
         data = ResetPasswordSchema(**(request.get_json() or {}))
     except ValidationError as e:
         return jsonify({'error': 'Dados inválidos', 'details': e.errors()}), 400
-        
+
     token_hash = hashlib.sha256(data.token.encode()).hexdigest()
     user = User.query.filter_by(reset_token=token_hash).first()
     if not user or not user.reset_token_expires:
@@ -449,7 +449,7 @@ def api_summary():
     from datetime import date
     user  = current_user()
     today = date.today()
-    mes_inicio = today.replace(day=1).isoformat()
+    mes_inicio = today.replace(day=1)
 
     # Uma única query SQL com agregação — sem trazer objetos para o Python
     result = db.session.query(

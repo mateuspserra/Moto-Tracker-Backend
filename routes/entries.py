@@ -1,8 +1,18 @@
+from datetime import date as date_type
 from flask import Blueprint, request, jsonify
 from models import db, Entry
 from auth import jwt_required, current_user
+from schemas import safe_float, parse_date
 
 entries_bp = Blueprint('entries', __name__)
+
+
+def _parse_entry_date(value: str, required: bool = True):
+    """Converte string AAAA-MM-DD para date. Levanta ValueError se inválida."""
+    s = parse_date(value, required=required, label='date')
+    if not s:
+        return None
+    return date_type.fromisoformat(s)
 
 
 @entries_bp.route('', methods=['GET'])
@@ -37,12 +47,22 @@ def list_entries():
 def create_entry():
     user = current_user()
     data = request.get_json() or {}
+
+    try:
+        entry_date = _parse_entry_date(data.get('date', ''), required=True)
+        trip       = safe_float(data.get('trip',  0), label='trip')
+        valor      = safe_float(data.get('valor', 0), label='valor')
+    except ValueError as exc:
+        return jsonify({'error': str(exc)}), 400
+
+    note  = str(data.get('note', '') or '')[:300]
+
     entry = Entry(
         user_id=user.id,
-        date=data.get('date', ''),
-        trip=float(data.get('trip', 0)),
-        valor=float(data.get('valor', 0)),
-        note=data.get('note', ''),
+        date=entry_date,
+        trip=trip,
+        valor=valor,
+        note=note,
     )
     db.session.add(entry)
     db.session.commit()
@@ -56,11 +76,22 @@ def update_entry(entry_id):
     entry = Entry.query.filter_by(id=entry_id, user_id=user.id).first()
     if not entry:
         return jsonify({'error': 'Registro não encontrado'}), 404
+
     data = request.get_json() or {}
-    if 'date'  in data: entry.date  = data['date']
-    if 'trip'  in data: entry.trip  = float(data['trip'])
-    if 'valor' in data: entry.valor = float(data['valor'])
-    if 'note'  in data: entry.note  = data['note']
+
+    try:
+        if 'date'  in data:
+            entry.date  = _parse_entry_date(data['date'], required=True)
+        if 'trip'  in data:
+            entry.trip  = safe_float(data['trip'],  label='trip')
+        if 'valor' in data:
+            entry.valor = safe_float(data['valor'], label='valor')
+    except ValueError as exc:
+        return jsonify({'error': str(exc)}), 400
+
+    if 'note' in data:
+        entry.note = str(data['note'] or '')[:300]
+
     db.session.commit()
     return jsonify(entry.to_dict())
 
