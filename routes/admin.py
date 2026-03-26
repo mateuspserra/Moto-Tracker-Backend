@@ -709,8 +709,9 @@ def admin_get_config():
     if err: return err
 
     return jsonify({
-        'app_version':       _get_config('app_version',  os.environ.get('APP_VERSION', '1.0.0')),
-        'min_version':       _get_config('min_version',  os.environ.get('MIN_VERSION', '1.0.0')),
+        'app_version':         _get_config('app_version',         os.environ.get('APP_VERSION', '1.0.0')),
+        'app_version_preview': _get_config('app_version_preview', os.environ.get('APP_VERSION_PREVIEW', '1.0.0')),
+        'min_version':         _get_config('min_version',         os.environ.get('MIN_VERSION', '1.0.0')),
         'maintenance_mode':  _get_config('maintenance_mode', 'false').lower() == 'true',
         'maintenance_msg':   _get_config('maintenance_msg', 'App em manutenção. Voltamos em breve! 🔧'),
         'maintenance_eta':   _get_config('maintenance_eta', ''),
@@ -732,7 +733,7 @@ def admin_set_config():
     if err: return err
 
     data    = request.get_json() or {}
-    allowed = ['app_version', 'min_version', 'maintenance_mode', 'maintenance_msg', 'maintenance_eta', 'online_window_seconds']
+    allowed = ['app_version', 'app_version_preview', 'min_version', 'maintenance_mode', 'maintenance_msg', 'maintenance_eta', 'online_window_seconds']
     changed = []
     for key in allowed:
         if key in data:
@@ -784,7 +785,7 @@ def admin_trigger_expire_subs():
             # Fallback to synchronous execution if Redis/Celery is not running
             expire_subscriptions_task()
             msg = 'Varredura de expiração executada em modo síncrono (Redis offline)'
-            
+
         _log(admin, 'expire_subs', detail='Disparou varredura de expiração manual')
         return jsonify({'ok': True, 'msg': msg})
     except Exception as e:
@@ -941,8 +942,10 @@ def admin_deploy():
     if version_bump not in ('major', 'minor', 'patch'):
         return jsonify({'error': 'Selecione o tipo de versão: major, minor ou patch.'}), 400
 
+    # Each branch keeps its own independent SemVer counter
+    version_key = 'app_version' if branch == 'production' else 'app_version_preview'
     current_version = _normalize_semver(
-        _get_config('app_version', os.environ.get('APP_VERSION', '1.0.0')),
+        _get_config(version_key, os.environ.get('APP_VERSION', '1.0.0')),
         '1.0.0'
     )
     deployed_version = _bump_semver(current_version, version_bump)
@@ -974,8 +977,8 @@ def admin_deploy():
         with urllib.request.urlopen(req, timeout=15) as resp:
             status = resp.status
 
-        _set_config('app_version', deployed_version)
-        _set_config('latest_update_message', message)
+        _set_config(version_key, deployed_version)
+        _set_config(f'latest_update_message_{branch}', message)
         _log(
             admin,
             'deploy',
@@ -1029,6 +1032,7 @@ def admin_deploy_status():
             'message':    r['display_title'],
             'created_at': r['created_at'],
             'url':        r['html_url'],
+            'branch':     (r.get('inputs') or {}).get('branch', ''),
         } for r in result.get('workflow_runs', [])]
 
         return jsonify({'ok': True, 'runs': runs})
@@ -1282,7 +1286,7 @@ def admin_waitlist_invite(wid):
 
     # Aqui você integraria com seu serviço de e-mail
     # Ex: send_email(entry.email, "Seu convite para o MotoTracker", "...")
-    
+
     _log(admin, 'invite', target_id=wid, detail=f'Convite enviado para: {entry.email}')
     return jsonify({'ok': True})
 
@@ -1355,27 +1359,27 @@ def admin_create_coupon():
     admin, err = _require_admin()
     if err: return err
     data = request.json or {}
-    
+
     code = data.get('code', '').strip().upper()
     dct  = int(data.get('discount_pct', 0))
     uses = int(data.get('max_uses', 0))
     exp  = data.get('expires_at') # YYYY-MM-DD ou dict ISO
-    
+
     if not code or dct <= 0 or dct > 100:
         return jsonify({'error': 'Código ou desconto percentual inválido.'}), 400
-        
+
     if Coupon.query.filter_by(code=code).first():
         return jsonify({'error': 'Já existe um cupom com este código.'}), 400
-        
+
     expires = None
     if exp:
         try: expires = datetime.fromisoformat(exp.replace('Z', '+00:00'))
         except: pass
-        
+
     coupon = Coupon(code=code, discount_pct=dct, max_uses=uses, expires_at=expires, active=True)
     db.session.add(coupon)
     db.session.commit()
-    
+
     _log(admin, 'create_coupon', detail=f'Criou cupom {code} ({dct}%)')
     return jsonify({'ok': True, 'coupon': coupon.to_dict()})
 
@@ -1605,18 +1609,18 @@ def admin_save_campaign():
     if err: return err
     data = request.json or {}
     type_ = data.get('trigger_type')
-    
+
     if not type_: return jsonify({'error': 'Tipo do gatilho é obrigatorio.'}), 400
-    
+
     c = EmailCampaign.query.filter_by(trigger_type=type_).first()
     if not c:
         c = EmailCampaign(trigger_type=type_)
         db.session.add(c)
-        
+
     c.subject   = data.get('subject', c.subject or '')
     c.body_html = data.get('body_html', c.body_html or '')
     c.active    = bool(data.get('active', True))
-    
+
     db.session.commit()
     _log(admin, 'save_campaign', detail=f'Editou Drip Campaign {type_}')
     return jsonify({'ok': True, 'campaign': c.to_dict()})
@@ -1629,15 +1633,15 @@ def admin_save_campaign():
 def admin_get_tickets():
     admin, err = _require_admin()
     if err: return err
-    
+
     status_filter = request.args.get('status', '') # open, replied, closed
-    
+
     q = SupportTicket.query
     if status_filter:
         q = q.filter_by(status=status_filter)
-        
+
     tickets = q.order_by(SupportTicket.updated_at.desc()).all()
-    
+
     res = []
     for t in tickets:
         data = t.to_dict()
@@ -1646,7 +1650,7 @@ def admin_get_tickets():
             for m in sorted(t.messages, key=lambda item: item.created_at or datetime.min.replace(tzinfo=timezone.utc))
         ]
         res.append(data)
-        
+
     return jsonify({'ok': True, 'tickets': res})
 
 
@@ -1672,29 +1676,29 @@ def admin_get_ticket(ticket_id):
 def admin_reply_ticket(ticket_id):
     admin, err = _require_admin()
     if err: return err
-    
+
     data = request.json or {}
     msg_text = data.get('message', '').strip()
-    
+
     if not msg_text:
         return jsonify({'error': 'Mensagem vazia'}), 400
-        
+
     t = db.session.get(SupportTicket, ticket_id)
     if not t:
         return jsonify({'error': 'Chamado não encontrado'}), 404
-    
+
     msg = TicketMessage(
         ticket_id=t.id,
         sender='admin', # Flag de Admin
         message=msg_text
     )
-    
+
     # Atualiza status para 'replied' para dar flag verde no App do usuário
     t.status = 'replied'
-    
+
     db.session.add(msg)
     db.session.commit()
-    
+
     # Notifica usuário por email assincronamente via Celery
     if t.user and t.user.email:
         subject_mail = f"[MotoTracker] Resposta ao Ticket #{t.id}: {t.subject}"
@@ -1704,7 +1708,7 @@ def admin_reply_ticket(ticket_id):
             send_email_task.delay(t.user.email, subject_mail, body_mail)
         except Exception as e:
             current_app.logger.warning(f"Erro ao disparar email de ticket ao usuário: {e}")
-            
+
     _log(admin, 'reply_ticket', detail=f'Respondeu ticket #{t.id} ({t.user.email if t.user else "User"})')
     return jsonify({'ok': True, 'message': msg.to_dict(), 'ticket_status': t.status})
 
@@ -1713,18 +1717,18 @@ def admin_reply_ticket(ticket_id):
 def admin_ticket_status(ticket_id):
     admin, err = _require_admin()
     if err: return err
-    
+
     data = request.json or {}
     new_status = data.get('status', 'open')
-    
+
     if new_status not in ['open', 'replied', 'closed']:
         return jsonify({'error': 'Status invalido'}), 400
-        
+
     t = db.session.get(SupportTicket, ticket_id)
     if not t:
         return jsonify({'error': 'Chamado não encontrado'}), 404
     t.status = new_status
     db.session.commit()
-    
+
     _log(admin, 'ticket_status', detail=f'Ticket #{t.id} alterado para {new_status}')
     return jsonify({'ok': True, 'status': t.status})
