@@ -50,7 +50,7 @@ class Entry(db.Model):
 
     id         = db.Column(db.Integer, primary_key=True)
     user_id    = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False, index=True)
-    date       = db.Column(db.String(10), nullable=False)
+    date       = db.Column(db.Date, nullable=False)
     trip       = db.Column(db.Float, default=0.0)
     valor      = db.Column(db.Float, default=0.0)
     note       = db.Column(db.String(300), default='')
@@ -59,7 +59,7 @@ class Entry(db.Model):
     def to_dict(self):
         return {
             'id':    self.id,
-            'date':  self.date,
+            'date':  self.date.isoformat() if self.date else '',
             'trip':  self.trip,
             'valor': self.valor,
             'note':  self.note,
@@ -76,7 +76,7 @@ class Part(db.Model):
     last_troca_km   = db.Column(db.Float, default=0.0)
     km_app_at_troca = db.Column(db.Float, default=0.0)
     warn_pct        = db.Column(db.Integer, default=20)
-    last_troca_date = db.Column(db.String(10), default='')
+    last_troca_date = db.Column(db.Date, nullable=True)
     note            = db.Column(db.String(300), default='')
     created_at      = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
 
@@ -88,7 +88,7 @@ class Part(db.Model):
             'last_troca_km':    self.last_troca_km,
             'km_app_at_troca':  self.km_app_at_troca,
             'warn_pct':         self.warn_pct,
-            'last_troca_date':  self.last_troca_date,
+            'last_troca_date':  self.last_troca_date.isoformat() if self.last_troca_date else '',
             'note':             self.note,
         }
 
@@ -98,7 +98,7 @@ class Gasto(db.Model):
 
     id          = db.Column(db.Integer, primary_key=True)
     user_id     = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False, index=True)
-    date        = db.Column(db.String(10), nullable=False)
+    date        = db.Column(db.Date, nullable=False)
     valor       = db.Column(db.Float, default=0.0)
     litros      = db.Column(db.Float, default=0.0)
     km_odometro = db.Column(db.Float, default=0.0)
@@ -107,7 +107,7 @@ class Gasto(db.Model):
     def to_dict(self):
         return {
             'id':     self.id,
-            'date':   self.date,
+            'date':   self.date.isoformat() if self.date else '',
             'valor':  self.valor,
             'litros': self.litros,
             'km':     self.km_odometro,
@@ -162,7 +162,7 @@ class MaintenanceLog(db.Model):
     km_rodado     = db.Column(db.Float, default=0.0)
     custo         = db.Column(db.Float, default=0.0)
     note          = db.Column(db.String(300), default='')
-    date          = db.Column(db.String(10), nullable=False)
+    date          = db.Column(db.Date, nullable=False)
     created_at    = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
 
     def to_dict(self):
@@ -174,7 +174,7 @@ class MaintenanceLog(db.Model):
             'km_rodado':   self.km_rodado,
             'custo':       self.custo,
             'note':        self.note,
-            'date':        self.date,
+            'date':        self.date.isoformat() if self.date else '',
         }
 
 
@@ -309,7 +309,7 @@ class SupportTicket(db.Model):
     device_info = db.Column(db.String(200), default='')
     created_at  = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
     updated_at  = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
-    
+
     user        = db.relationship('User', backref=db.backref('tickets', lazy=True, cascade='all, delete-orphan'))
     messages    = db.relationship('TicketMessage', backref='ticket', lazy=True, cascade='all, delete-orphan')
 
