@@ -1,6 +1,27 @@
 from flask_sqlalchemy import SQLAlchemy
 from werkzeug.security import generate_password_hash, check_password_hash
-from datetime import datetime, timezone
+from datetime import datetime, timezone, date as date_type
+
+
+def _to_date_str(val) -> str:
+    """Converte um valor de coluna de data para string ISO AAAA-MM-DD de forma segura.
+
+    Aceita tanto objetos datetime.date (colunas db.Date após a migração)
+    quanto strings Python (colunas VARCHAR que ainda não foram migradas),
+    garantindo que to_dict() funcione em ambos os cenários sem levantar
+    AttributeError.
+    """
+    if val is None:
+        return ''
+    if isinstance(val, str):
+        return val          # já é string — banco ainda usa VARCHAR(10)
+    if isinstance(val, date_type):
+        return val.isoformat()
+    # fallback genérico
+    try:
+        return val.isoformat()
+    except AttributeError:
+        return str(val)
 
 db = SQLAlchemy()
 
@@ -59,7 +80,7 @@ class Entry(db.Model):
     def to_dict(self):
         return {
             'id':    self.id,
-            'date':  self.date.isoformat() if self.date else '',
+            'date':  _to_date_str(self.date),
             'trip':  self.trip,
             'valor': self.valor,
             'note':  self.note,
@@ -88,7 +109,7 @@ class Part(db.Model):
             'last_troca_km':    self.last_troca_km,
             'km_app_at_troca':  self.km_app_at_troca,
             'warn_pct':         self.warn_pct,
-            'last_troca_date':  self.last_troca_date.isoformat() if self.last_troca_date else '',
+            'last_troca_date':  _to_date_str(self.last_troca_date),
             'note':             self.note,
         }
 
@@ -107,7 +128,7 @@ class Gasto(db.Model):
     def to_dict(self):
         return {
             'id':     self.id,
-            'date':   self.date.isoformat() if self.date else '',
+            'date':   _to_date_str(self.date),
             'valor':  self.valor,
             'litros': self.litros,
             'km':     self.km_odometro,
@@ -174,7 +195,7 @@ class MaintenanceLog(db.Model):
             'km_rodado':   self.km_rodado,
             'custo':       self.custo,
             'note':        self.note,
-            'date':        self.date.isoformat() if self.date else '',
+            'date':        _to_date_str(self.date),
         }
 
 
