@@ -761,13 +761,18 @@ def admin_set_config():
 def app_status():
     """Rota chamada pelo app ao iniciar para checar manutenção e versão mínima."""
     maintenance = _get_config('maintenance_mode', 'false').lower() == 'true'
+    latest_update_message = (
+        _get_config('latest_update_message_production', '')
+        or _get_config('latest_update_message', '')
+        or _get_config('latest_update_message_preview', '')
+    )
     return jsonify({
         'maintenance':     maintenance,
         'maintenance_msg': _get_config('maintenance_msg', '') if maintenance else '',
         'maintenance_eta': _get_config('maintenance_eta', '') if maintenance else '',
         'min_version':     _get_config('min_version', os.environ.get('MIN_VERSION', '1.0.0')),
         'current_version': _get_config('app_version',  os.environ.get('APP_VERSION', '1.0.0')),
-        'latest_update_message': _get_config('latest_update_message', ''),
+        'latest_update_message': latest_update_message,
     })
 
 
