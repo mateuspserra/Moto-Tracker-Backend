@@ -328,34 +328,41 @@ def app_presence():
     return jsonify({'ok': True})
 
 
-# ── Envio de email via Resend ──────────────────────────────────────────────────
+# ── Envio de email via SMTP (Gmail) ──────────────────────────────────────────────────
 @celery_app.task(name="app.send_email_task")
 def send_email_task(to_email, subject, html_body):
-    api_key  = os.environ.get('RESEND_API_KEY', '')
+    import smtplib
+    from email.mime.text import MIMEText
+    from email.mime.multipart import MIMEMultipart
+
+    smtp_user = os.environ.get('SMTP_USER', '')
+    smtp_pass = os.environ.get('SMTP_PASS', '')
     from_addr = os.environ.get('EMAIL_FROM', 'Moto Tracker <mototrackerabr@gmail.com>')
-    if not api_key:
-        app.logger.warning(f'[EMAIL] RESEND_API_KEY ausente. Para: {to_email} | {subject}')
+
+    if not smtp_user or not smtp_pass:
+        app.logger.warning(f'[EMAIL] SMTP_USER ou SMTP_PASS ausente. Para: {to_email} | {subject}')
         return False
+
     try:
-        import urllib.request, json as _json
-        payload = _json.dumps({
-            'from':    from_addr,
-            'to':      [to_email],
-            'subject': subject,
-            'html':    html_body,
-        }).encode()
-        req = urllib.request.Request(
-            'https://api.resend.com/emails',
-            data=payload,
-            headers={
-                'Authorization': f'Bearer {api_key}',
-                'Content-Type':  'application/json',
-            },
-            method='POST',
-        )
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            app.logger.info(f'[EMAIL] Enviado para {to_email}: {resp.status}')
-            return True
+        msg = MIMEMultipart('alternative')
+        msg['Subject'] = subject
+        msg['From'] = from_addr
+        msg['To'] = to_email
+
+        part = MIMEText(html_body, 'html')
+        msg.attach(part)
+
+        # Configuração para o Gmail
+        server = smtplib.SMTP_SSL('smtp.gmail.com', 465)
+        server.login(smtp_user, smtp_pass)
+        server.sendmail(smtp_user, [to_email], msg.as_string())
+        server.quit()
+
+        app.logger.info(f'[EMAIL] Enviado via Gmail para {to_email}')
+        return True
+    except smtplib.SMTPAuthenticationError:
+        app.logger.error(f'[EMAIL] Erro de autenticação SMTP. Verifique a senha de aplicativo do Gmail.')
+        return False
     except Exception as e:
         app.logger.error(f'[EMAIL] Erro ao enviar para {to_email}: {e}')
         return False

@@ -1331,10 +1331,13 @@ def admin_waitlist_invite(wid):
         # Se o redis não estiver rodando (desenvolvimento), o delay() pode falhar.
         # Vamos tentar disparar o task ou usar o fallback síncrono.
         try:
-            send_email_task.delay(entry.email, subject, body_html)
+            res = send_email_task.delay(entry.email, subject, body_html)
         except Exception:
             # Fallback to synchronous execution
-            send_email_task(entry.email, subject, body_html)
+            res = send_email_task(entry.email, subject, body_html)
+            
+        if res is False:
+             return jsonify({'error': 'Falha na API do Resend ao enviar o e-mail. Verifique os logs do servidor.'}), 500
     except Exception as e:
         import traceback
         current_app.logger.error(f"Erro ao disparar convite waitlist para {entry.email}: {e}\n{traceback.format_exc()}")
