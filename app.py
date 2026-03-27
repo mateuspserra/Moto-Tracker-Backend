@@ -352,8 +352,8 @@ def send_email_task(to_email, subject, html_body):
         part = MIMEText(html_body, 'html')
         msg.attach(part)
 
-        # Configuração para o Gmail
-        server = smtplib.SMTP_SSL('smtp.gmail.com', 465)
+        # Configuração para o Gmail com timeout para evitar que a API trave
+        server = smtplib.SMTP_SSL('smtp.gmail.com', 465, timeout=10)
         server.login(smtp_user, smtp_pass)
         server.sendmail(smtp_user, [to_email], msg.as_string())
         server.quit()

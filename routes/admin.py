@@ -1328,13 +1328,17 @@ def admin_waitlist_invite(wid):
 
     try:
         from app import send_email_task
-        # Se o redis não estiver rodando (desenvolvimento), o delay() pode falhar.
-        # Vamos tentar disparar o task ou usar o fallback síncrono.
+        # Tenta disparar via Celery primeiro
         try:
             res = send_email_task.delay(entry.email, subject, body_html)
         except Exception:
-            # Fallback to synchronous execution
-            res = send_email_task(entry.email, subject, body_html)
+            # Se falhar (ex: Redis offline), o envio será feito de forma síncrona
+            # Envolver num bloco try/except para capturar falha no envio sem quebrar a API
+            try:
+                res = send_email_task(entry.email, subject, body_html)
+            except Exception as inner_e:
+                current_app.logger.error(f"Erro síncrono no envio de e-mail: {inner_e}")
+                return jsonify({'error': 'Falha na conexão SMTP com o Gmail. O e-mail não foi enviado.'}), 500
             
         if res is False:
              return jsonify({'error': 'Falha na autenticação ou conexão com o Gmail. Verifique as variáveis SMTP no painel do servidor.'}), 500
