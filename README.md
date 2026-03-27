@@ -56,6 +56,10 @@ Vá em **Settings → Variables** e adicione:
 | `JWT_SECRET_KEY`| (gere outra string aleatória longa)|
 | `ADMIN_EMAIL`   | seu@email.com                      |
 | `TRIAL_DAYS`    | 7                                  |
+| `EMAIL_PROVIDER`| `resend` ou `brave`                |
+| `RESEND_API_KEY`| chave API (se `EMAIL_PROVIDER=resend`) |
+| `BRAVE_API_KEY` | chave API Brave/Brevo (se `EMAIL_PROVIDER=brave`) |
+| `EMAIL_FROM`    | Moto Tracker <seu-email@dominio.com> |
 
 > Para gerar chaves seguras, rode no terminal:
 > ```bash
