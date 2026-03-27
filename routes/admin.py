@@ -1323,15 +1323,22 @@ def admin_waitlist_invite(wid):
     
     if '{{name}}' in body_html:
         body_html = body_html.replace('{{name}}', entry.name or 'Motorista')
-    if '{{name}}' in subject:
+    if subject and '{{name}}' in subject:
         subject = subject.replace('{{name}}', entry.name or 'Motorista')
 
     try:
         from app import send_email_task
-        send_email_task.delay(entry.email, subject, body_html)
+        # Se o redis não estiver rodando (desenvolvimento), o delay() pode falhar.
+        # Vamos tentar disparar o task ou usar o fallback síncrono.
+        try:
+            send_email_task.delay(entry.email, subject, body_html)
+        except Exception:
+            # Fallback to synchronous execution
+            send_email_task(entry.email, subject, body_html)
     except Exception as e:
-        current_app.logger.error(f"Erro ao disparar convite waitlist para {entry.email}: {e}")
-        return jsonify({'error': 'Falha ao enfileirar o envio do e-mail.'}), 500
+        import traceback
+        current_app.logger.error(f"Erro ao disparar convite waitlist para {entry.email}: {e}\n{traceback.format_exc()}")
+        return jsonify({'error': f'Falha ao enfileirar o envio do e-mail: {str(e)}'}), 500
 
     _log(admin, 'invite', target_id=wid, detail=f'Convite enviado para: {entry.email}')
     return jsonify({'ok': True})
