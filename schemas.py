@@ -31,6 +31,9 @@ class UpdatePasswordSchema(BaseModel):
     old_password: str
     new_password: str = Field(min_length=6)
 
+class GoogleTokenSchema(BaseModel):
+    id_token: str = Field(min_length=10)
+
 
 # ── Input validation helpers ──────────────────────────────────────────────────
 

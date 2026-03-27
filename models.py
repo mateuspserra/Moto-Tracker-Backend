@@ -34,6 +34,10 @@ class User(db.Model):
     name          = db.Column(db.String(120), nullable=False, default='')
     password_hash = db.Column(db.String(256))
     is_admin             = db.Column(db.Boolean, default=False)
+    auth_provider        = db.Column(db.String(20), nullable=False, default='email')
+    google_sub           = db.Column(db.String(180), unique=True, nullable=True, index=True)
+    google_email         = db.Column(db.String(180), nullable=True)
+    google_linked        = db.Column(db.Boolean, default=False)
     reset_token          = db.Column(db.String(128), nullable=True)
     reset_token_expires  = db.Column(db.DateTime, nullable=True)
     push_token           = db.Column(db.String(200), nullable=True)
@@ -63,6 +67,9 @@ class User(db.Model):
             'email':     self.email,
             'name':      self.name,
             'is_admin':  self.is_admin,
+            'auth_provider': self.auth_provider or 'email',
+            'google_linked': bool(self.google_linked),
+            'google_email': self.google_email,
         }
 
 
