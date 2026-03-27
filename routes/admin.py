@@ -1665,7 +1665,12 @@ def admin_save_campaign():
 
     c.subject   = data.get('subject', c.subject or '')
     c.body_html = data.get('body_html', c.body_html or '')
-    c.active    = bool(data.get('active', True))
+    
+    # Check if active is present in data, otherwise default to True for new, or keep current for existing
+    if 'active' in data:
+        c.active = bool(data.get('active'))
+    elif c.id is None: # New campaign
+        c.active = True
 
     db.session.commit()
     _log(admin, 'save_campaign', detail=f'Editou Drip Campaign {type_}')
