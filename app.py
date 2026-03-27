@@ -332,7 +332,7 @@ def app_presence():
 @celery_app.task(name="app.send_email_task")
 def send_email_task(to_email, subject, html_body):
     api_key  = os.environ.get('RESEND_API_KEY', '')
-    from_addr = os.environ.get('EMAIL_FROM', 'noreply@mototracker.app')
+    from_addr = os.environ.get('EMAIL_FROM', 'Moto Tracker <mototrackerabr@gmail.com>')
     if not api_key:
         app.logger.warning(f'[EMAIL] RESEND_API_KEY ausente. Para: {to_email} | {subject}')
         return False
