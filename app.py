@@ -210,6 +210,9 @@ def user_response(user):
             'email':     user.email,
             'name':      user.name,
             'is_admin':  user.is_admin,
+            'auth_provider': user.auth_provider or 'email',
+            'google_linked': bool(user.google_linked),
+            'google_email': user.google_email,
         },
         'subscription': sub.to_dict(),
         'is_new_user': should_show_trial_modal,
@@ -217,7 +220,7 @@ def user_response(user):
     }
 
 # ── Auth endpoints ─────────────────────────────────────────────────────────────
-from schemas import LoginSchema, RegisterSchema, ForgotPasswordSchema, ResetPasswordSchema, UpdateNameSchema, UpdatePasswordSchema
+from schemas import LoginSchema, RegisterSchema, ForgotPasswordSchema, ResetPasswordSchema, UpdateNameSchema, UpdatePasswordSchema, GoogleTokenSchema
 from pydantic import ValidationError
 
 @app.route('/api/health')
@@ -258,7 +261,7 @@ def register():
         return jsonify({'error': 'Não foi possível criar a conta. Verifique os dados e tente novamente.'}), 409
 
     is_admin = bool(ADMIN_EMAIL and data.email == ADMIN_EMAIL)
-    user = User(email=data.email, name=data.name, is_admin=is_admin)
+    user = User(email=data.email, name=data.name, is_admin=is_admin, auth_provider='email')
     user.set_password(data.password)
     db.session.add(user)
     db.session.flush()  # pega o user.id sem commit
@@ -288,6 +291,105 @@ def register():
     db.session.add(sub)
     db.session.commit()
     return jsonify(user_response(user)), 201
+
+def _verify_google_id_token(id_token: str):
+    import urllib.request, urllib.parse, json as _json
+    encoded = urllib.parse.quote_plus(id_token)
+    req = urllib.request.Request(
+        f'https://oauth2.googleapis.com/tokeninfo?id_token={encoded}',
+        method='GET',
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            payload = _json.loads(resp.read().decode())
+    except Exception:
+        return None, 'Não foi possível validar o token Google.'
+    if payload.get('error_description') or payload.get('error'):
+        return None, 'Token Google inválido.'
+    sub = str(payload.get('sub') or '').strip()
+    email = str(payload.get('email') or '').strip().lower()
+    name = str(payload.get('name') or '').strip()
+    aud = str(payload.get('aud') or '').strip()
+    if not sub or not email:
+        return None, 'Token Google sem dados obrigatórios.'
+    expected_aud = os.environ.get('GOOGLE_ANDROID_CLIENT_ID', '').strip()
+    if expected_aud and aud and aud != expected_aud:
+        return None, 'Token Google não pertence ao aplicativo configurado.'
+    return {'sub': sub, 'email': email, 'name': name}, None
+
+@app.route('/auth/google/login', methods=['POST'])
+@app.route('/api/auth/google/login', methods=['POST'])
+def google_login():
+    if not _check_rate_limit('login'):
+        return jsonify({'error': 'Muitas tentativas. Aguarde alguns minutos e tente novamente.'}), 429
+    try:
+        data = GoogleTokenSchema(**(request.get_json() or {}))
+    except ValidationError as e:
+        return jsonify({'error': 'Dados inválidos', 'details': e.errors()}), 400
+    info, err = _verify_google_id_token(data.id_token)
+    if err:
+        return jsonify({'error': err}), 401
+    if not _check_rate_limit('login', info['email']):
+        return jsonify({'error': 'Muitas tentativas para este usuário. Aguarde alguns minutos e tente novamente.'}), 429
+
+    user = User.query.filter_by(google_sub=info['sub']).first()
+    if user:
+        if not user.google_linked:
+            user.google_linked = True
+            db.session.commit()
+        return jsonify(user_response(user))
+
+    existing_by_email = User.query.filter_by(email=info['email']).first()
+    if existing_by_email:
+        if existing_by_email.google_linked and existing_by_email.google_sub == info['sub']:
+            return jsonify(user_response(existing_by_email))
+        return jsonify({'error': 'Esta conta já existe com e-mail/senha. Faça login normalmente e vincule o Google no Perfil.'}), 409
+
+    is_admin = bool(ADMIN_EMAIL and info['email'] == ADMIN_EMAIL)
+    user = User(
+        email=info['email'],
+        name=info['name'] or info['email'].split('@', 1)[0],
+        is_admin=is_admin,
+        auth_provider='google',
+        google_sub=info['sub'],
+        google_email=info['email'],
+        google_linked=True,
+    )
+    db.session.add(user)
+    db.session.flush()
+    from models import Subscription
+    if is_admin:
+        sub = Subscription(user_id=user.id, plan='pro', status='lifetime', expiry_date=None)
+    else:
+        sub = Subscription(user_id=user.id, plan='free', status='free')
+    db.session.add(sub)
+    db.session.commit()
+    return jsonify(user_response(user)), 201
+
+@app.route('/auth/google/link', methods=['POST'])
+@app.route('/api/auth/google/link', methods=['POST'])
+@jwt_required
+def google_link():
+    user = current_user()
+    if not user:
+        return jsonify({'error': 'Usuário não encontrado'}), 404
+    if user.auth_provider == 'google':
+        return jsonify({'error': 'Esta conta já usa login Google.'}), 400
+    try:
+        data = GoogleTokenSchema(**(request.get_json() or {}))
+    except ValidationError as e:
+        return jsonify({'error': 'Dados inválidos', 'details': e.errors()}), 400
+    info, err = _verify_google_id_token(data.id_token)
+    if err:
+        return jsonify({'error': err}), 401
+    another = User.query.filter_by(google_sub=info['sub']).first()
+    if another and another.id != user.id:
+        return jsonify({'error': 'Esta conta Google já está vinculada a outro usuário.'}), 409
+    user.google_sub = info['sub']
+    user.google_email = info['email']
+    user.google_linked = True
+    db.session.commit()
+    return jsonify({'ok': True, 'user': user.to_dict()})
 
 @app.route('/api/app/events', methods=['POST'])
 @jwt_required
