@@ -760,18 +760,24 @@ def admin_set_config():
 @admin_bp.route('/api/app/status')
 def app_status():
     """Rota chamada pelo app ao iniciar para checar manutenção e versão mínima."""
+    branch = (request.args.get('branch') or '').strip().lower()
+    if branch not in ('production', 'preview'):
+        branch = 'production'
+    version_key = 'app_version' if branch == 'production' else 'app_version_preview'
     maintenance = _get_config('maintenance_mode', 'false').lower() == 'true'
     latest_update_message = (
-        _get_config('latest_update_message_production', '')
+        _get_config(f'latest_update_message_{branch}', '')
+        or _get_config('latest_update_message_production', '')
         or _get_config('latest_update_message', '')
         or _get_config('latest_update_message_preview', '')
     )
     return jsonify({
+        'branch':          branch,
         'maintenance':     maintenance,
         'maintenance_msg': _get_config('maintenance_msg', '') if maintenance else '',
         'maintenance_eta': _get_config('maintenance_eta', '') if maintenance else '',
         'min_version':     _get_config('min_version', os.environ.get('MIN_VERSION', '1.0.0')),
-        'current_version': _get_config('app_version',  os.environ.get('APP_VERSION', '1.0.0')),
+        'current_version': _get_config(version_key, os.environ.get('APP_VERSION', '1.0.0')),
         'latest_update_message': latest_update_message,
     })
 
