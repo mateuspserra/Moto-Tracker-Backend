@@ -8,6 +8,7 @@ from flask import Flask, jsonify, request, g
 from flask_cors import CORS
 from models import db, User, Waitlist
 from celery import Celery, Task
+from sqlalchemy import text
 
 def celery_init_app(app: Flask) -> Celery:
     class FlaskTask(Task):
@@ -107,6 +108,45 @@ if _ALLOW_AUTO_CREATE_ALL:
 
 from flask_migrate import Migrate
 migrate = Migrate(app, db)
+
+def _ensure_google_auth_columns():
+    uri = app.config.get('SQLALCHEMY_DATABASE_URI', '')
+    if not uri.startswith('postgresql'):
+        return
+    db.session.execute(text("""
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS auth_provider VARCHAR(20)
+    """))
+    db.session.execute(text("""
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS google_sub VARCHAR(180)
+    """))
+    db.session.execute(text("""
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS google_email VARCHAR(180)
+    """))
+    db.session.execute(text("""
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS google_linked BOOLEAN
+    """))
+    db.session.execute(text("""
+        UPDATE users SET auth_provider = 'email' WHERE auth_provider IS NULL
+    """))
+    db.session.execute(text("""
+        UPDATE users SET google_linked = false WHERE google_linked IS NULL
+    """))
+    db.session.execute(text("""
+        ALTER TABLE users ALTER COLUMN auth_provider SET NOT NULL
+    """))
+    db.session.execute(text("""
+        ALTER TABLE users ALTER COLUMN google_linked SET NOT NULL
+    """))
+    db.session.execute(text("""
+        CREATE UNIQUE INDEX IF NOT EXISTS ix_users_google_sub ON users (google_sub)
+    """))
+    db.session.commit()
+
+with app.app_context():
+    try:
+        _ensure_google_auth_columns()
+    except Exception:
+        db.session.rollback()
 
 celery_app = celery_init_app(app)
 
