@@ -1314,8 +1314,24 @@ def admin_waitlist_invite(wid):
     if not entry:
         return jsonify({'error': 'Registro não encontrado'}), 404
 
-    # Aqui você integraria com seu serviço de e-mail
-    # Ex: send_email(entry.email, "Seu convite para o MotoTracker", "...")
+    campaign = EmailCampaign.query.filter_by(trigger_type='waitlist_invite', active=True).first()
+    if not campaign:
+        return jsonify({'error': 'Template de email (waitlist_invite) não configurado ou inativo.'}), 400
+
+    subject = campaign.subject
+    body_html = campaign.body_html
+    
+    if '{{name}}' in body_html:
+        body_html = body_html.replace('{{name}}', entry.name or 'Motorista')
+    if '{{name}}' in subject:
+        subject = subject.replace('{{name}}', entry.name or 'Motorista')
+
+    try:
+        from app import send_email_task
+        send_email_task.delay(entry.email, subject, body_html)
+    except Exception as e:
+        current_app.logger.error(f"Erro ao disparar convite waitlist para {entry.email}: {e}")
+        return jsonify({'error': 'Falha ao enfileirar o envio do e-mail.'}), 500
 
     _log(admin, 'invite', target_id=wid, detail=f'Convite enviado para: {entry.email}')
     return jsonify({'ok': True})
