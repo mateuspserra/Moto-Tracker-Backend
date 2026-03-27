@@ -360,11 +360,14 @@ def send_email_task(to_email, subject, html_body):
 
         app.logger.info(f'[EMAIL] Enviado via Gmail para {to_email}')
         return True
-    except smtplib.SMTPAuthenticationError:
-        app.logger.error(f'[EMAIL] Erro de autenticação SMTP. Verifique a senha de aplicativo do Gmail.')
+    except smtplib.SMTPAuthenticationError as e:
+        app.logger.error(f'[EMAIL] Erro de autenticação SMTP: {e}. Verifique a senha de aplicativo do Gmail.')
+        return False
+    except smtplib.SMTPException as e:
+        app.logger.error(f'[EMAIL] Erro no protocolo SMTP: {e}')
         return False
     except Exception as e:
-        app.logger.error(f'[EMAIL] Erro ao enviar para {to_email}: {e}')
+        app.logger.error(f'[EMAIL] Erro inesperado ao enviar para {to_email}: {e}')
         return False
 
 def send_email(to_email, subject, html_body):

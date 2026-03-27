@@ -1337,7 +1337,7 @@ def admin_waitlist_invite(wid):
             res = send_email_task(entry.email, subject, body_html)
             
         if res is False:
-             return jsonify({'error': 'Falha na API do Resend ao enviar o e-mail. Verifique os logs do servidor.'}), 500
+             return jsonify({'error': 'Falha na autenticação ou conexão com o Gmail. Verifique as variáveis SMTP no painel do servidor.'}), 500
     except Exception as e:
         import traceback
         current_app.logger.error(f"Erro ao disparar convite waitlist para {entry.email}: {e}\n{traceback.format_exc()}")
