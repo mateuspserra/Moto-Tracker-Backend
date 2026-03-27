@@ -711,6 +711,15 @@ def admin_get_config():
     _, err = _require_admin()
     if err: return err
 
+    email_provider = os.environ.get('EMAIL_PROVIDER', 'resend').strip().lower()
+    if email_provider == 'brave':
+        email_provider = 'brevo'
+    email_configured = bool(
+        os.environ.get('RESEND_API_KEY', '')
+        if email_provider == 'resend'
+        else (os.environ.get('BREVO_API_KEY', '') or os.environ.get('BRAVE_API_KEY', ''))
+    )
+
     return jsonify({
         'app_version':         _get_config('app_version',         os.environ.get('APP_VERSION', '1.0.0')),
         'app_version_preview': _get_config('app_version_preview', os.environ.get('APP_VERSION_PREVIEW', '1.0.0')),
@@ -725,6 +734,8 @@ def admin_get_config():
         'app_url':           os.environ.get('APP_URL', ''),
         'mp_sandbox':        os.environ.get('MP_SANDBOX', 'false').lower() == 'true',
         'mp_configured':     bool(os.environ.get('MP_ACCESS_TOKEN', '')),
+        'email_provider':    email_provider,
+        'email_configured':  email_configured,
         'resend_configured': bool(os.environ.get('RESEND_API_KEY', '')),
     })
 
@@ -1341,7 +1352,7 @@ def admin_waitlist_invite(wid):
                 return jsonify({'error': 'Falha na conexão SMTP com o Gmail. O e-mail não foi enviado.'}), 500
             
         if res is False:
-             return jsonify({'error': 'Falha na autenticação ou conexão com o Gmail. Verifique as variáveis SMTP no painel do servidor.'}), 500
+             return jsonify({'error': 'Falha na API de envio de e-mail. Verifique as configurações.'}), 500
     except Exception as e:
         import traceback
         current_app.logger.error(f"Erro ao disparar convite waitlist para {entry.email}: {e}\n{traceback.format_exc()}")

@@ -328,46 +328,81 @@ def app_presence():
     return jsonify({'ok': True})
 
 
-# ── Envio de email via SMTP (Gmail) ──────────────────────────────────────────────────
 @celery_app.task(name="app.send_email_task")
 def send_email_task(to_email, subject, html_body):
-    import smtplib
-    from email.mime.text import MIMEText
-    from email.mime.multipart import MIMEMultipart
-
-    smtp_user = os.environ.get('SMTP_USER', '')
-    smtp_pass = os.environ.get('SMTP_PASS', '')
-    from_addr = os.environ.get('EMAIL_FROM', 'Moto Tracker <mototrackerabr@gmail.com>')
-
-    if not smtp_user or not smtp_pass:
-        app.logger.warning(f'[EMAIL] SMTP_USER ou SMTP_PASS ausente. Para: {to_email} | {subject}')
-        return False
-
+    provider = os.environ.get('EMAIL_PROVIDER', 'resend').strip().lower()
+    if provider == 'brave':
+        provider = 'brevo'
+    from_addr = os.environ.get('EMAIL_FROM', 'Moto Tracker <onboarding@resend.dev>')
     try:
-        msg = MIMEMultipart('alternative')
-        msg['Subject'] = subject
-        msg['From'] = from_addr
-        msg['To'] = to_email
+        import urllib.request, urllib.error, json as _json, re
 
-        part = MIMEText(html_body, 'html')
-        msg.attach(part)
+        if provider == 'brevo':
+            api_key = (os.environ.get('BREVO_API_KEY', '') or os.environ.get('BRAVE_API_KEY', '')).strip()
+            if not api_key:
+                app.logger.warning(f'[EMAIL] BREVO_API_KEY/BRAVE_API_KEY ausente. Para: {to_email} | {subject}')
+                return False
+            from_email = os.environ.get('EMAIL_FROM_ADDRESS', '').strip()
+            from_name = os.environ.get('EMAIL_FROM_NAME', '').strip()
+            if not from_email:
+                m = re.search(r'<([^>]+)>', from_addr)
+                if m:
+                    from_email = m.group(1).strip()
+                    if not from_name:
+                        from_name = from_addr.split('<', 1)[0].strip()
+                else:
+                    from_email = from_addr.strip()
+            if not from_name:
+                from_name = 'Moto Tracker'
 
-        # Configuração para o Gmail com timeout para evitar que a API trave
-        server = smtplib.SMTP_SSL('smtp.gmail.com', 465, timeout=10)
-        server.login(smtp_user, smtp_pass)
-        server.sendmail(smtp_user, [to_email], msg.as_string())
-        server.quit()
+            payload = _json.dumps({
+                'sender': {'name': from_name, 'email': from_email},
+                'to': [{'email': to_email}],
+                'subject': subject,
+                'htmlContent': html_body,
+            }).encode()
+            req = urllib.request.Request(
+                'https://api.brevo.com/v3/smtp/email',
+                data=payload,
+                headers={
+                    'api-key': api_key,
+                    'Content-Type': 'application/json',
+                    'Accept': 'application/json',
+                },
+                method='POST',
+            )
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                app.logger.info(f'[EMAIL] Enviado via Brevo para {to_email}: {resp.status}')
+                return True
 
-        app.logger.info(f'[EMAIL] Enviado via Gmail para {to_email}')
-        return True
-    except smtplib.SMTPAuthenticationError as e:
-        app.logger.error(f'[EMAIL] Erro de autenticação SMTP: {e}. Verifique a senha de aplicativo do Gmail.')
-        return False
-    except smtplib.SMTPException as e:
-        app.logger.error(f'[EMAIL] Erro no protocolo SMTP: {e}')
+        api_key = os.environ.get('RESEND_API_KEY', '')
+        if not api_key:
+            app.logger.warning(f'[EMAIL] RESEND_API_KEY ausente. Para: {to_email} | {subject}')
+            return False
+        payload = _json.dumps({
+            'from': from_addr,
+            'to': [to_email],
+            'subject': subject,
+            'html': html_body,
+        }).encode()
+        req = urllib.request.Request(
+            'https://api.resend.com/emails',
+            data=payload,
+            headers={
+                'Authorization': f'Bearer {api_key}',
+                'Content-Type': 'application/json',
+            },
+            method='POST',
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            app.logger.info(f'[EMAIL] Enviado via Resend para {to_email}: {resp.status}')
+            return True
+    except urllib.error.HTTPError as e:
+        err_msg = e.read().decode(errors='ignore')
+        app.logger.error(f'[EMAIL] Erro HTTP {e.code} ({provider}) para {to_email}: {err_msg}')
         return False
     except Exception as e:
-        app.logger.error(f'[EMAIL] Erro inesperado ao enviar para {to_email}: {e}')
+        app.logger.error(f'[EMAIL] Erro inesperado ({provider}) para {to_email}: {e}')
         return False
 
 def send_email(to_email, subject, html_body):
