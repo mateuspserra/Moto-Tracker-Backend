@@ -573,10 +573,13 @@ def save_push_token():
     if not user:
         return jsonify({'error': 'Não autenticado'}), 401
 
-    token = (request.get_json() or {}).get('token', '').strip()
+    token = (request.get_json() or {}).get('token', '')
+    token = str(token).strip()
     if token:
         import re
-        if not re.match(r'^(ExponentPushToken|ExpoPushToken)\[.+\]$', token):
+        is_expo_format = re.match(r'^(ExponentPushToken|ExpoPushToken)\[[^\]]+\]$', token) is not None
+        is_generic_valid = (' ' not in token) and (len(token) >= 20)
+        if not (is_expo_format or is_generic_valid):
             return jsonify({'error': 'Formato de push token inválido'}), 400
         user.push_token = token
         db.session.commit()
