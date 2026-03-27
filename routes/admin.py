@@ -1331,6 +1331,14 @@ def admin_waitlist_invite(wid):
 
     subject = campaign.subject
     body_html = campaign.body_html
+    provider = os.environ.get('EMAIL_PROVIDER', 'resend').strip().lower()
+    if provider == 'brave':
+        provider = 'brevo'
+    key_present = bool(
+        os.environ.get('RESEND_API_KEY', '')
+        if provider == 'resend'
+        else (os.environ.get('BREVO_API_KEY', '') or os.environ.get('BRAVE_API_KEY', ''))
+    )
     
     if '{{name}}' in body_html:
         body_html = body_html.replace('{{name}}', entry.name or 'Motorista')
@@ -1339,20 +1347,27 @@ def admin_waitlist_invite(wid):
 
     try:
         from app import send_email_task
-        # Tenta disparar via Celery primeiro
         try:
             res = send_email_task.delay(entry.email, subject, body_html)
         except Exception:
-            # Se falhar (ex: Redis offline), o envio será feito de forma síncrona
-            # Envolver num bloco try/except para capturar falha no envio sem quebrar a API
             try:
                 res = send_email_task(entry.email, subject, body_html)
             except Exception as inner_e:
                 current_app.logger.error(f"Erro síncrono no envio de e-mail: {inner_e}")
-                return jsonify({'error': 'Falha na conexão SMTP com o Gmail. O e-mail não foi enviado.'}), 500
+                return jsonify({
+                    'error': f'Falha ao enviar email via {provider}.',
+                    'details': str(inner_e),
+                    'provider': provider,
+                    'provider_key_configured': key_present,
+                }), 500
             
         if res is False:
-             return jsonify({'error': 'Falha na API de envio de e-mail. Verifique as configurações.'}), 500
+             return jsonify({
+                 'error': f'Falha na API de envio via {provider}.',
+                 'provider': provider,
+                 'provider_key_configured': key_present,
+                 'hint': 'Verifique EMAIL_PROVIDER, chave API e EMAIL_FROM. Veja logs [EMAIL] no backend para o detalhe HTTP.',
+             }), 500
     except Exception as e:
         import traceback
         current_app.logger.error(f"Erro ao disparar convite waitlist para {entry.email}: {e}\n{traceback.format_exc()}")
