@@ -700,6 +700,21 @@ def update_password():
     db.session.commit()
     return jsonify({'ok': True})
 
+# ── /api/me/push-token ─────────────────────────────────────────────────────────
+@app.route('/api/me/push-token', methods=['POST'])
+@jwt_required
+def update_push_token():
+    user = current_user()
+    if not user:
+        return jsonify({'error': 'Usuário não encontrado'}), 404
+    data = request.get_json() or {}
+    token = str(data.get('token', '')).strip()
+    if not token:
+        return jsonify({'error': 'Token inválido'}), 400
+    user.push_token = token
+    db.session.commit()
+    return jsonify({'ok': True})
+
 
 
 # ── /api/auth/refresh ──────────────────────────────────────────────────────────
