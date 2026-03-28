@@ -353,10 +353,11 @@ def _verify_google_id_token(id_token: str):
     if not sub or not email:
         return None, 'Token Google sem dados obrigatórios.'
     
-    expected_android_aud = os.environ.get('GOOGLE_ANDROID_CLIENT_ID', '').strip()
+    expected_android_aud_prod = os.environ.get('GOOGLE_ANDROID_CLIENT_ID_PROD', '').strip()
+    expected_android_aud_preview = os.environ.get('GOOGLE_ANDROID_CLIENT_ID_PREVIEW', '').strip()
     expected_web_aud = os.environ.get('GOOGLE_WEB_CLIENT_ID', '').strip()
     
-    valid_auds = [a for a in [expected_android_aud, expected_web_aud] if a]
+    valid_auds = [a for a in [expected_android_aud_prod, expected_android_aud_preview, expected_web_aud] if a]
     
     if valid_auds and aud not in valid_auds:
         return None, 'Token Google não pertence ao aplicativo configurado.'
