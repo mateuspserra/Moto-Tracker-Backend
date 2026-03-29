@@ -149,7 +149,7 @@ class Subscription(db.Model):
     user_id             = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False, unique=True)
     plan                = db.Column(db.String(30), default='free')
     status              = db.Column(db.String(30), default='free')
-    expiry_date         = db.Column(db.DateTime, nullable=True)
+    expiry_date         = db.Column(db.DateTime, nullable=True, index=True)
     mp_subscription_id  = db.Column(db.String(120), nullable=True)
     mp_payer_email      = db.Column(db.String(120), nullable=True)
     last_payment_date   = db.Column(db.Date, nullable=True)
@@ -229,7 +229,7 @@ class AdminLog(db.Model):
     target_id  = db.Column(db.Integer, nullable=True)       # user_id alvo (se aplicável)
     detail     = db.Column(db.String(400), default='')      # detalhes legíveis
     ip         = db.Column(db.String(60), default='')
-    created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
+    created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc), index=True)
 
     def to_dict(self):
         return {
@@ -333,7 +333,7 @@ class SupportTicket(db.Model):
     id          = db.Column(db.Integer, primary_key=True)
     user_id     = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False, index=True)
     subject     = db.Column(db.String(250), nullable=False)
-    status      = db.Column(db.String(20), default='open') # open, replied, closed
+    status      = db.Column(db.String(20), default='open', index=True) # open, replied, closed
     device_info = db.Column(db.String(200), default='')
     created_at  = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
     updated_at  = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
@@ -377,13 +377,5 @@ class TicketMessage(db.Model):
         }
 
 
-class RateLimit(db.Model):
-    """
-    Armazena contagens de rate-limit por IP+endpoint (persistente no banco).
-    Criado pelo ORM via db.create_all() — não depende de migrate manual.
-    """
-    __tablename__ = 'rate_limits'
-
-    id  = db.Column(db.Integer, primary_key=True)
-    key = db.Column(db.String(200), nullable=False, index=True)  # "<ip>:<endpoint>"
-    ts  = db.Column(db.Float, nullable=False)                     # Unix timestamp float
+# RateLimit foi removido — rate limiting agora usa Redis (INCR + EXPIRE).
+# Execute: DROP TABLE IF EXISTS rate_limits; para limpar o banco de produção.
