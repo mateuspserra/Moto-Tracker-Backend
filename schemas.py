@@ -33,6 +33,7 @@ class UpdatePasswordSchema(BaseModel):
 
 class GoogleTokenSchema(BaseModel):
     id_token: str = Field(min_length=10)
+    device_id: Optional[str] = ""
 
 
 # ── Input validation helpers ──────────────────────────────────────────────────

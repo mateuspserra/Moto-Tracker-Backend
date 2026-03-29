@@ -109,44 +109,7 @@ if _ALLOW_AUTO_CREATE_ALL:
 from flask_migrate import Migrate
 migrate = Migrate(app, db)
 
-def _ensure_google_auth_columns():
-    uri = app.config.get('SQLALCHEMY_DATABASE_URI', '')
-    if not uri.startswith('postgresql'):
-        return
-    db.session.execute(text("""
-        ALTER TABLE users ADD COLUMN IF NOT EXISTS auth_provider VARCHAR(20)
-    """))
-    db.session.execute(text("""
-        ALTER TABLE users ADD COLUMN IF NOT EXISTS google_sub VARCHAR(180)
-    """))
-    db.session.execute(text("""
-        ALTER TABLE users ADD COLUMN IF NOT EXISTS google_email VARCHAR(180)
-    """))
-    db.session.execute(text("""
-        ALTER TABLE users ADD COLUMN IF NOT EXISTS google_linked BOOLEAN
-    """))
-    db.session.execute(text("""
-        UPDATE users SET auth_provider = 'email' WHERE auth_provider IS NULL
-    """))
-    db.session.execute(text("""
-        UPDATE users SET google_linked = false WHERE google_linked IS NULL
-    """))
-    db.session.execute(text("""
-        ALTER TABLE users ALTER COLUMN auth_provider SET NOT NULL
-    """))
-    db.session.execute(text("""
-        ALTER TABLE users ALTER COLUMN google_linked SET NOT NULL
-    """))
-    db.session.execute(text("""
-        CREATE UNIQUE INDEX IF NOT EXISTS ix_users_google_sub ON users (google_sub)
-    """))
-    db.session.commit()
-
-with app.app_context():
-    try:
-        _ensure_google_auth_columns()
-    except Exception:
-        db.session.rollback()
+# _ensure_google_auth_columns removida — colunas já existem e são gerenciadas pelo Flask-Migrate
 
 celery_app = celery_init_app(app)
 
@@ -167,13 +130,15 @@ from datetime import datetime, timedelta, timezone
 from functools import wraps
 
 
-# ── Rate limiting persistente no banco (sobrevive a restarts) ────────────────
+# ── Rate limiting via Redis (sliding window) ─────────────────────────────────
+# Muito mais eficiente que a tabela SQL anterior: sem escrita de disco por
+# request e sem crescimento indefinido da tabela rate_limits.
 _RATE_LIMITS = {
-    'login':    (10, 300),   # 10 tentativas por 5 minutos
-    'register': (5,  3600),  # 5 tentativas por hora
-    'forgot':   (5,  3600),  # 5 tentativas por hora
-    'app_events': (120, 60), # 120 eventos por minuto por IP
-    'presence':   (240, 60), # 240 heartbeats por minuto por IP
+    'login':      (10, 300),   # 10 tentativas por 5 minutos
+    'register':   (5,  3600),  # 5 tentativas por hora
+    'forgot':     (5,  3600),  # 5 tentativas por hora
+    'app_events': (120, 60),   # 120 eventos por minuto por IP
+    'presence':   (240, 60),   # 240 heartbeats por minuto por IP
 }
 
 def _get_real_ip() -> str:
@@ -185,40 +150,35 @@ def _get_real_ip() -> str:
     """
     fwd = request.headers.get('X-Forwarded-For', '').strip()
     if fwd:
-        # Railway injeta o IP real no final da cadeia
         return fwd.split(',')[-1].strip()
     return request.remote_addr or 'unknown'
 
 
+def _get_redis():
+    """Retorna um cliente Redis reutilizando a URL já configurada para o Celery."""
+    import redis as _redis
+    url = os.environ.get('REDIS_URL', 'redis://localhost:6379/0')
+    return _redis.from_url(url, decode_responses=True, socket_connect_timeout=2)
+
+
 def _check_rate_limit(endpoint: str, subject: str = '') -> bool:
-    import time
-    from sqlalchemy import text
+    """
+    Sliding window rate limiter usando Redis INCR + EXPIRE.
+    Retorna True se a request está dentro do limite, False se excedeu.
+    Em caso de erro no Redis, falha aberta (não bloqueia).
+    """
     ip = _get_real_ip()
     max_calls, window = _RATE_LIMITS.get(endpoint, (20, 60))
-    now = time.time()
     subject_norm = (subject or '').strip().lower()
-    key = f"{ip}:{endpoint}:{subject_norm}" if subject_norm else f"{ip}:{endpoint}"
+    key = f"rl:{ip}:{endpoint}:{subject_norm}" if subject_norm else f"rl:{ip}:{endpoint}"
     try:
-        with db.engine.connect() as conn:
-            # Remove entradas expiradas
-            conn.execute(text(
-                "DELETE FROM rate_limits WHERE key = :k AND ts < :exp"
-            ), {"k": key, "exp": now - window})
-            # Conta tentativas no período
-            count = conn.execute(text(
-                "SELECT COUNT(*) FROM rate_limits WHERE key = :k"
-            ), {"k": key}).scalar()
-            if count >= max_calls:
-                conn.commit()
-                return False
-            # Registra nova tentativa
-            conn.execute(text(
-                "INSERT INTO rate_limits (key, ts) VALUES (:k, :t)"
-            ), {"k": key, "t": now})
-            conn.commit()
-            return True
+        r = _get_redis()
+        count = r.incr(key)
+        if count == 1:
+            r.expire(key, window)  # define TTL apenas na primeira chamada
+        return count <= max_calls
     except Exception:
-        return True  # falha aberta — não bloqueia em caso de erro no banco
+        return True  # falha aberta — não bloqueia se Redis estiver fora
 
 # jwt_required, current_user e make_token já são importados de auth.py
 
@@ -404,11 +364,25 @@ def google_login():
     )
     db.session.add(user)
     db.session.flush()
-    from models import Subscription
+    from models import Subscription, DeviceTrial
+    from datetime import datetime, timezone, timedelta
     if is_admin:
         sub = Subscription(user_id=user.id, plan='pro', status='lifetime', expiry_date=None)
     else:
-        sub = Subscription(user_id=user.id, plan='free', status='free')
+        device_id = (data.device_id or '').strip()
+        device_already_used = bool(device_id and DeviceTrial.query.filter_by(device_id=device_id).first())
+        if device_already_used:
+            sub = Subscription(user_id=user.id, plan='free', status='free')
+        else:
+            trial_end = datetime.now(timezone.utc) + timedelta(days=TRIAL_DAYS)
+            sub = Subscription(
+                user_id=user.id,
+                plan='pro',
+                status='trial',
+                expiry_date=trial_end,
+            )
+            if device_id:
+                db.session.add(DeviceTrial(device_id=device_id, user_id=user.id))
     db.session.add(sub)
     db.session.commit()
     return jsonify(user_response(user)), 201
