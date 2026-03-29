@@ -106,8 +106,17 @@ if _ALLOW_AUTO_CREATE_ALL:
     with app.app_context():
         db.create_all()
 
-from flask_migrate import Migrate
+from flask_migrate import Migrate, upgrade as _db_upgrade
 migrate = Migrate(app, db)
+
+# Auto-upgrade: aplica migrations pendentes automaticamente no startup (Railway/produção).
+# Em dev local, o db.create_all() acima já cria as tabelas.
+if os.environ.get('RAILWAY_ENVIRONMENT') or os.environ.get('FLASK_ENV') == 'production':
+    with app.app_context():
+        try:
+            _db_upgrade()
+        except Exception as _e:
+            app.logger.warning(f'[startup] flask db upgrade falhou (pode ser normal no primeiro deploy): {_e}')
 
 # _ensure_google_auth_columns removida — colunas já existem e são gerenciadas pelo Flask-Migrate
 
