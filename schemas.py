@@ -14,7 +14,7 @@ class LoginSchema(BaseModel):
 class RegisterSchema(BaseModel):
     email: EmailStr
     name: str
-    password: str = Field(min_length=6)
+    password: str = Field(min_length=8)
     device_id: Optional[str] = ""
 
 class ForgotPasswordSchema(BaseModel):
@@ -22,14 +22,14 @@ class ForgotPasswordSchema(BaseModel):
 
 class ResetPasswordSchema(BaseModel):
     token: str
-    password: str = Field(min_length=6)
+    password: str = Field(min_length=8)
 
 class UpdateNameSchema(BaseModel):
     name: str = Field(min_length=1)
 
 class UpdatePasswordSchema(BaseModel):
     old_password: str
-    new_password: str = Field(min_length=6)
+    new_password: str = Field(min_length=8)
 
 class GoogleTokenSchema(BaseModel):
     id_token: str = Field(min_length=10)

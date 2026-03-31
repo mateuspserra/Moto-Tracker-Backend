@@ -438,24 +438,30 @@ def webhook():
     Aceita IPN legado (query string) e Notifications v2 (JSON body).
     Responde sempre 200 para não desativar notificações no painel MP.
     """
-    # Validação de assinatura HMAC — só se MP_WEBHOOK_SECRET estiver configurado
-    if mp_webhook_secret() and request.method == 'POST':
-        sig_header = request.headers.get('x-signature', '')
-        req_id     = request.headers.get('x-request-id', '')
-        if sig_header:
-            parts    = dict(p.split('=', 1) for p in sig_header.split(',') if '=' in p)
-            ts       = parts.get('ts', '')
-            v1       = parts.get('v1', '')
-            data_id  = request.args.get('data.id', '')
-            manifest = 'id:{};request-id:{};ts:{};'.format(data_id, req_id, ts)
-            expected = hmac.new(
-                mp_webhook_secret().encode(),
-                manifest.encode(),
-                hashlib.sha256
-            ).hexdigest()
-            if not hmac.compare_digest(expected, v1):
-                current_app.logger.warning('Webhook MP: assinatura invalida')
-                return jsonify({'ok': False}), 401
+    # Validação de assinatura HMAC — obrigatória em produção
+    if request.method == 'POST':
+        secret = mp_webhook_secret()
+        if not secret:
+            if os.environ.get('RAILWAY_ENVIRONMENT') or os.environ.get('FLASK_ENV') == 'production':
+                current_app.logger.warning('Webhook MP rejeitado: MP_WEBHOOK_SECRET não configurado')
+                return jsonify({'ok': False, 'error': 'Webhook secret não configurado'}), 403
+        elif secret:
+            sig_header = request.headers.get('x-signature', '')
+            req_id     = request.headers.get('x-request-id', '')
+            if sig_header:
+                parts    = dict(p.split('=', 1) for p in sig_header.split(',') if '=' in p)
+                ts       = parts.get('ts', '')
+                v1       = parts.get('v1', '')
+                data_id  = request.args.get('data.id', '')
+                manifest = 'id:{};request-id:{};ts:{};'.format(data_id, req_id, ts)
+                expected = hmac.new(
+                    secret.encode(),
+                    manifest.encode(),
+                    hashlib.sha256
+                ).hexdigest()
+                if not hmac.compare_digest(expected, v1):
+                    current_app.logger.warning('Webhook MP: assinatura invalida')
+                    return jsonify({'ok': False}), 401
 
     # Detecta formato: IPN (query string) ou Notifications v2 (JSON)
     topic  = request.args.get('topic', '') or request.args.get('type', '')
