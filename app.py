@@ -163,11 +163,20 @@ def _get_real_ip() -> str:
     return request.remote_addr or 'unknown'
 
 
+_redis_client = None
+
 def _get_redis():
-    """Retorna um cliente Redis reutilizando a URL já configurada para o Celery."""
-    import redis as _redis
-    url = os.environ.get('REDIS_URL', 'redis://localhost:6379/0')
-    return _redis.from_url(url, decode_responses=True, socket_connect_timeout=2)
+    """Retorna um cliente Redis singleton — reutiliza a mesma conexão entre requests."""
+    global _redis_client
+    if _redis_client is None:
+        import redis as _redis
+        url = os.environ.get('REDIS_URL', 'redis://localhost:6379/0')
+        _redis_client = _redis.from_url(
+            url, decode_responses=True,
+            socket_connect_timeout=2,
+            socket_timeout=2,
+        )
+    return _redis_client
 
 
 def _check_rate_limit(endpoint: str, subject: str = '') -> bool:
@@ -677,8 +686,8 @@ def update_password():
     new_password = data.get('new_password', '')
     if not user.check_password(old_password):
         return jsonify({'error': 'Senha atual incorreta'}), 400
-    if len(new_password) < 6:
-        return jsonify({'error': 'Nova senha deve ter ao menos 6 caracteres'}), 400
+    if len(new_password) < 8:
+        return jsonify({'error': 'Nova senha deve ter ao menos 8 caracteres'}), 400
     user.set_password(new_password)
     db.session.commit()
     return jsonify({'ok': True})
@@ -690,10 +699,15 @@ def update_push_token():
     user = current_user()
     if not user:
         return jsonify({'error': 'Usuário não encontrado'}), 404
+    if not _check_rate_limit('presence', str(user.id)):
+        return jsonify({'error': 'Muitas atualizações. Aguarde.'}), 429
     data = request.get_json() or {}
     token = str(data.get('token', '')).strip()
     if not token:
         return jsonify({'error': 'Token inválido'}), 400
+    import re
+    if not re.match(r'^ExponentPushToken\[.+\]$', token):
+        return jsonify({'error': 'Formato de token inválido'}), 400
     user.push_token = token
     db.session.commit()
     return jsonify({'ok': True})
