@@ -727,6 +727,54 @@ def admin_push_send():
     })
 
 
+@admin_bp.route('/api/admin/push/test')
+@jwt_required
+def admin_push_test():
+    """Envia 1 push de teste para um usuário e retorna a resposta BRUTA da Expo."""
+    admin, err = _require_admin()
+    if err: return err
+
+    email = (request.args.get('email') or '').strip().lower()
+    if not email:
+        return jsonify({'error': 'Passe ?email=x@y.com'}), 400
+
+    user = User.query.filter_by(email=email).first()
+    if not user:
+        return jsonify({'error': f'Usuário {email} não encontrado'}), 404
+    if not user.push_token:
+        return jsonify({'error': f'Usuário {email} não tem push_token salvo'}), 400
+
+    message = [{
+        'to': user.push_token,
+        'title': '🔔 Teste Push',
+        'body': 'Se você viu essa notificação, o push está funcionando!',
+        'sound': 'default',
+    }]
+
+    try:
+        req = urllib.request.Request(
+            'https://exp.host/--/api/v2/push/send',
+            data=json.dumps(message).encode(),
+            headers={'Content-Type': 'application/json', 'Accept': 'application/json'},
+            method='POST'
+        )
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            raw = resp.read().decode()
+            resp_body = json.loads(raw)
+            return jsonify({
+                'ok': True,
+                'token_used': user.push_token,
+                'expo_http_status': resp.status,
+                'expo_raw_response': resp_body,
+            })
+    except Exception as e:
+        return jsonify({
+            'ok': False,
+            'token_used': user.push_token,
+            'error': str(e),
+        }), 500
+
+
 # ── Config & Manutenção ────────────────────────────────────────────────────────
 
 @admin_bp.route('/api/admin/config', methods=['GET'])
