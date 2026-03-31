@@ -676,7 +676,7 @@ def admin_push_send():
             'note': 'Nenhum token encontrado para este segmento.'
         })
 
-    sent, errors = 0, []
+    sent, errors, tickets = 0, [], []
     for i in range(0, len(tokens), 100):
         batch    = tokens[i:i + 100]
         messages = [{'to': t, 'title': title, 'body': body, 'sound': 'default'} for t in batch]
@@ -687,19 +687,43 @@ def admin_push_send():
                 headers={'Content-Type': 'application/json', 'Accept': 'application/json'},
                 method='POST'
             )
-            with urllib.request.urlopen(req, timeout=15):
-                sent += len(batch)
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                resp_body = json.loads(resp.read().decode())
+                # A Expo retorna HTTP 200 mesmo com tokens inválidos.
+                # Os erros vêm em resp_body['data'] como lista de receipts.
+                expo_data = resp_body.get('data', [])
+                for idx, receipt in enumerate(expo_data):
+                    status = receipt.get('status', '')
+                    if status == 'ok':
+                        sent += 1
+                        ticket_id = receipt.get('id', '')
+                        if ticket_id:
+                            tickets.append(ticket_id)
+                    else:
+                        error_msg = receipt.get('message', 'unknown')
+                        error_detail = receipt.get('details', {}).get('error', '')
+                        failed_token = batch[idx] if idx < len(batch) else '?'
+                        masked = f'{failed_token[:18]}...{failed_token[-6:]}' if len(failed_token) > 28 else failed_token
+                        errors.append(f'{masked}: {error_detail or error_msg}')
+                        # Se DeviceNotRegistered, limpa o token do usuário
+                        if error_detail == 'DeviceNotRegistered':
+                            bad_user = User.query.filter_by(push_token=failed_token).first()
+                            if bad_user:
+                                bad_user.push_token = None
+                                db.session.commit()
+                                current_app.logger.info(f'[push] Token removido para user_id={bad_user.id} (DeviceNotRegistered)')
         except Exception as e:
-            errors.append(str(e))
+            errors.append(f'HTTP error: {str(e)}')
 
-    _log(admin, 'push_sent', detail=f'"{title}" seg={segment} sent={sent}')
+    _log(admin, 'push_sent', detail=f'"{title}" seg={segment} sent={sent} errors={len(errors)}')
     return jsonify({
         'ok': True,
         'sent': sent,
         'total_tokens': len(tokens),
         'segment_total_users': segment_total,
         'without_token': without_token,
-        'errors': errors
+        'errors': errors,
+        'ticket_ids': tickets[:10],  # primeiros 10 para debug
     })
 
 
