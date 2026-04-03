@@ -5,7 +5,7 @@ services:
     runtime: python
     region: oregon
     plan: free
-    buildCommand: pip install -r requirements.txt
+    buildCommand: bash build.sh
     startCommand: gunicorn app:app
     envVars:
       - key: FLASK_ENV
@@ -35,7 +35,7 @@ services:
     runtime: python
     region: oregon
     plan: free
-    buildCommand: pip install -r requirements.txt
+    buildCommand: bash build.sh
     startCommand: celery -A app.celery_app worker --loglevel=info
     envVars:
       - key: PYO3_USE_ABI3_FORWARD_COMPATIBILITY
