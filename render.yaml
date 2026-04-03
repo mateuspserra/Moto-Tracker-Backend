@@ -10,6 +10,8 @@ services:
     envVars:
       - key: FLASK_ENV
         value: production
+      - key: PYO3_USE_ABI3_FORWARD_COMPATIBILITY
+        value: "1"
       - key: DATABASE_URL
         fromDatabase:
           name: mototracker-db
@@ -36,6 +38,8 @@ services:
     buildCommand: pip install -r requirements.txt
     startCommand: celery -A app.celery_app worker --loglevel=info
     envVars:
+      - key: PYO3_USE_ABI3_FORWARD_COMPATIBILITY
+        value: "1"
       - key: DATABASE_URL
         fromDatabase:
           name: mototracker-db
