@@ -6,7 +6,7 @@ services:
     region: oregon
     plan: free
     buildCommand: bash build.sh
-    startCommand: gunicorn app:app
+    startCommand: bash start.sh
     envVars:
       - key: FLASK_ENV
         value: production
