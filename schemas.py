@@ -1,39 +1,77 @@
-from pydantic import BaseModel, EmailStr, Field
 from typing import Optional
 import re as _re
+from email_validator import validate_email, EmailNotValidError
 
 _DATE_RE = _re.compile(r'^\d{4}-\d{2}-\d{2}$')
 
 
-# ── Auth schemas ──────────────────────────────────────────────────────────────
+# ── Validation helpers ────────────────────────────────────────────────────────
 
-class LoginSchema(BaseModel):
-    email: EmailStr
-    password: str
+def validate_email_field(email: str) -> str:
+    """Valida e normaliza um email."""
+    if not email or not isinstance(email, str):
+        raise ValueError('Email é obrigatório')
+    try:
+        validated = validate_email(email.strip(), check_deliverability=False)
+        return validated.normalized
+    except EmailNotValidError as e:
+        raise ValueError(f'Email inválido: {str(e)}')
 
-class RegisterSchema(BaseModel):
-    email: EmailStr
-    name: str
-    password: str = Field(min_length=8)
-    device_id: Optional[str] = ""
 
-class ForgotPasswordSchema(BaseModel):
-    email: EmailStr
+def validate_string(value, field_name: str, min_length: int = 1, required: bool = True) -> str:
+    """Valida uma string com tamanho mínimo."""
+    if not value or not isinstance(value, str):
+        if required:
+            raise ValueError(f'{field_name} é obrigatório')
+        return ''
+    value = value.strip()
+    if len(value) < min_length:
+        raise ValueError(f'{field_name} deve ter no mínimo {min_length} caracteres')
+    return value
 
-class ResetPasswordSchema(BaseModel):
-    token: str
-    password: str = Field(min_length=8)
 
-class UpdateNameSchema(BaseModel):
-    name: str = Field(min_length=1)
+# ── Auth schemas (classes de validação) ──────────────────────────────────────
 
-class UpdatePasswordSchema(BaseModel):
-    old_password: str
-    new_password: str = Field(min_length=8)
+class LoginSchema:
+    def __init__(self, email: str, password: str, **kwargs):
+        self.email = validate_email_field(email)
+        self.password = validate_string(password, 'Senha')
 
-class GoogleTokenSchema(BaseModel):
-    id_token: str = Field(min_length=10)
-    device_id: Optional[str] = ""
+
+class RegisterSchema:
+    def __init__(self, email: str, name: str, password: str, device_id: Optional[str] = "", **kwargs):
+        self.email = validate_email_field(email)
+        self.name = validate_string(name, 'Nome')
+        self.password = validate_string(password, 'Senha', min_length=8)
+        self.device_id = device_id or ""
+
+
+class ForgotPasswordSchema:
+    def __init__(self, email: str, **kwargs):
+        self.email = validate_email_field(email)
+
+
+class ResetPasswordSchema:
+    def __init__(self, token: str, password: str, **kwargs):
+        self.token = validate_string(token, 'Token')
+        self.password = validate_string(password, 'Senha', min_length=8)
+
+
+class UpdateNameSchema:
+    def __init__(self, name: str, **kwargs):
+        self.name = validate_string(name, 'Nome', min_length=1)
+
+
+class UpdatePasswordSchema:
+    def __init__(self, old_password: str, new_password: str, **kwargs):
+        self.old_password = validate_string(old_password, 'Senha atual')
+        self.new_password = validate_string(new_password, 'Nova senha', min_length=8)
+
+
+class GoogleTokenSchema:
+    def __init__(self, id_token: str, device_id: Optional[str] = "", **kwargs):
+        self.id_token = validate_string(id_token, 'Token Google', min_length=10)
+        self.device_id = device_id or ""
 
 
 # ── Input validation helpers ──────────────────────────────────────────────────

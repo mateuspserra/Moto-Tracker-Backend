@@ -239,7 +239,6 @@ def user_response(user):
 
 # ── Auth endpoints ─────────────────────────────────────────────────────────────
 from schemas import LoginSchema, RegisterSchema, ForgotPasswordSchema, ResetPasswordSchema, UpdateNameSchema, UpdatePasswordSchema, GoogleTokenSchema
-from pydantic import ValidationError
 
 @app.route('/api/health')
 def health():
@@ -253,8 +252,8 @@ def login():
         return jsonify({'error': 'Muitas tentativas. Aguarde alguns minutos e tente novamente.'}), 429
     try:
         data = LoginSchema(**(request.get_json() or {}))
-    except ValidationError as e:
-        return jsonify({'error': 'Dados inválidos', 'details': e.errors()}), 400
+    except ValueError as e:
+        return jsonify({'error': str(e)}), 400
     if not _check_rate_limit('login', data.email):
         return jsonify({'error': 'Muitas tentativas para este usuário. Aguarde alguns minutos e tente novamente.'}), 429
 
@@ -269,8 +268,8 @@ def register():
         return jsonify({'error': 'Muitas tentativas. Aguarde antes de criar uma nova conta.'}), 429
     try:
         data = RegisterSchema(**(request.get_json() or {}))
-    except ValidationError as e:
-        return jsonify({'error': 'Dados inválidos', 'details': e.errors()}), 400
+    except ValueError as e:
+        return jsonify({'error': str(e)}), 400
     if not _check_rate_limit('register', data.email):
         return jsonify({'error': 'Muitas tentativas para este email. Aguarde antes de tentar novamente.'}), 429
 
@@ -349,8 +348,8 @@ def google_login():
         return jsonify({'error': 'Muitas tentativas. Aguarde alguns minutos e tente novamente.'}), 429
     try:
         data = GoogleTokenSchema(**(request.get_json() or {}))
-    except ValidationError as e:
-        return jsonify({'error': 'Dados inválidos', 'details': e.errors()}), 400
+    except ValueError as e:
+        return jsonify({'error': str(e)}), 400
     info, err = _verify_google_id_token(data.id_token)
     if err:
         return jsonify({'error': err}), 401
@@ -416,8 +415,8 @@ def google_link():
         return jsonify({'error': 'Esta conta já usa login Google.'}), 400
     try:
         data = GoogleTokenSchema(**(request.get_json() or {}))
-    except ValidationError as e:
-        return jsonify({'error': 'Dados inválidos', 'details': e.errors()}), 400
+    except ValueError as e:
+        return jsonify({'error': str(e)}), 400
     info, err = _verify_google_id_token(data.id_token)
     if err:
         return jsonify({'error': err}), 401
@@ -556,8 +555,8 @@ def forgot_password():
         return jsonify({'error': 'Muitas tentativas. Aguarde antes de solicitar outro link.'}), 429
     try:
         data = ForgotPasswordSchema(**(request.get_json() or {}))
-    except ValidationError as e:
-        return jsonify({'error': 'Dados inválidos', 'details': e.errors()}), 400
+    except ValueError as e:
+        return jsonify({'error': str(e)}), 400
     if not _check_rate_limit('forgot', data.email):
         return jsonify({'error': 'Muitas tentativas para este email. Aguarde antes de solicitar outro link.'}), 429
 
@@ -593,8 +592,8 @@ def reset_password():
     import hashlib
     try:
         data = ResetPasswordSchema(**(request.get_json() or {}))
-    except ValidationError as e:
-        return jsonify({'error': 'Dados inválidos', 'details': e.errors()}), 400
+    except ValueError as e:
+        return jsonify({'error': str(e)}), 400
 
     token_hash = hashlib.sha256(data.token.encode()).hexdigest()
     user = User.query.filter_by(reset_token=token_hash).first()

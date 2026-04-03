@@ -10,4 +10,3 @@ celery==5.6.2
 redis==7.3.0
 Flask-Migrate==4.1.0
 email-validator==2.3.0
-pydantic==2.10.6
