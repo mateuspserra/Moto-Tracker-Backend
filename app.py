@@ -228,7 +228,7 @@ def user_response(user):
         and sub.status == 'trial'
     )
     return {
-        'token': make_token(user.id),
+        'token': make_token(user.id, is_admin=user.is_admin),
         'user': {
             'id':        user.id,
             'public_id': user.public_id,
@@ -728,7 +728,7 @@ def refresh_token():
     user = current_user()
     if not user:
         return jsonify({'error': 'Usuário não encontrado'}), 404
-    return jsonify({'token': make_token(user.id)})
+    return jsonify({'token': make_token(user.id, is_admin=user.is_admin)})
 
 # ── Blueprints ─────────────────────────────────────────────────────────────────
 from routes.entries import entries_bp
