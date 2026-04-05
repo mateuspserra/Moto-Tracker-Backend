@@ -1,5 +1,4 @@
 services:
-  # Backend API
   - type: web
     name: mototracker-api
     runtime: python
@@ -10,6 +9,8 @@ services:
     envVars:
       - key: FLASK_ENV
         value: production
+      - key: APP_PROCESS_ROLE
+        value: web
       - key: PYO3_USE_ABI3_FORWARD_COMPATIBILITY
         value: "1"
       - key: DATABASE_URL
@@ -29,7 +30,6 @@ services:
         value: false
     healthCheckPath: /health
 
-  # Celery Worker
   - type: worker
     name: mototracker-worker
     runtime: python
@@ -38,6 +38,10 @@ services:
     buildCommand: bash build.sh
     startCommand: celery -A app.celery_app worker --loglevel=info
     envVars:
+      - key: FLASK_ENV
+        value: production
+      - key: APP_PROCESS_ROLE
+        value: worker
       - key: PYO3_USE_ABI3_FORWARD_COMPATIBILITY
         value: "1"
       - key: DATABASE_URL
@@ -50,16 +54,15 @@ services:
           name: mototracker-redis
           property: connectionString
 
+  - type: redis
+    name: mototracker-redis
+    plan: free
+    region: oregon
+    maxmemoryPolicy: allkeys-lru
+
 databases:
   - name: mototracker-db
     databaseName: mototracker
     user: mototracker_user
     plan: free
     region: oregon
-
-services:
-  - type: redis
-    name: mototracker-redis
-    plan: free
-    region: oregon
-    maxmemoryPolicy: allkeys-lru
