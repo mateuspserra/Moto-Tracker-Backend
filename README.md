@@ -1,29 +1,12 @@
-# MotoTracker — Backend
+# MotoTracker - Backend
 
-API REST em Flask com autenticação JWT para o app MotoTracker Android.
+API REST em Flask com autenticacao JWT para o app MotoTracker Android.
 
 ---
 
-## 🚀 Deploy no Railway (passo a passo)
+## Deploy no Render
 
-### 1. Criar conta e instalar Railway CLI
-
-Acesse https://railway.app e crie uma conta gratuita.
-
-Instale o CLI:
-```bash
-npm install -g @railway/cli
-```
-
-### 2. Fazer login no Railway
-
-```bash
-railway login
-```
-
-### 3. Subir o projeto para o GitHub
-
-O Railway faz deploy direto do GitHub. Crie um repositório e suba os arquivos:
+### 1. Suba o projeto para o GitHub
 
 ```bash
 git init
@@ -33,112 +16,105 @@ git remote add origin https://github.com/SEU_USUARIO/mototracker-backend.git
 git push -u origin main
 ```
 
-### 4. Criar o projeto no Railway
+### 2. Crie o projeto no Render
 
-1. Acesse https://railway.app/new
-2. Clique em **"Deploy from GitHub repo"**
-3. Selecione o repositório `mototracker-backend`
-4. Railway vai detectar automaticamente que é um app Python/Flask
+1. Acesse https://render.com
+2. Clique em `New > Blueprint`
+3. Selecione o repositorio `mototracker-backend`
+4. Confirme os servicos definidos em `render.yaml`
 
-### 5. Adicionar banco de dados PostgreSQL
+O blueprint cria:
 
-1. No painel do projeto, clique em **"+ New"**
-2. Selecione **"Database" → "PostgreSQL"**
-3. O Railway vai adicionar a variável `DATABASE_URL` automaticamente ✅
+- API web
+- worker Celery
+- Redis
+- PostgreSQL
 
-### 6. Configurar variáveis de ambiente
+### 3. Configure variaveis de ambiente
 
-Vá em **Settings → Variables** e adicione:
+O blueprint ja cria `DATABASE_URL`, `REDIS_URL`, `SECRET_KEY` e `JWT_SECRET_KEY`.
+Adicione no painel do Render:
 
-| Variável        | Valor                              |
-|-----------------|------------------------------------|
-| `SECRET_KEY`    | (gere uma string aleatória longa)  |
-| `JWT_SECRET_KEY`| (gere outra string aleatória longa)|
-| `ADMIN_EMAIL`   | seu@email.com                      |
-| `TRIAL_DAYS`    | 7                                  |
-| `EMAIL_PROVIDER`| `resend` ou `brave`                |
-| `RESEND_API_KEY`| chave API (se `EMAIL_PROVIDER=resend`) |
-| `BRAVE_API_KEY` | chave API Brave/Brevo (se `EMAIL_PROVIDER=brave`) |
-| `EMAIL_FROM`    | Moto Tracker <seu-email@dominio.com> |
+| Variavel | Valor |
+|---|---|
+| `ADMIN_EMAIL` | seu@email.com |
+| `TRIAL_DAYS` | `7` |
+| `EMAIL_PROVIDER` | `resend` ou `brevo` |
+| `RESEND_API_KEY` | chave API (se `EMAIL_PROVIDER=resend`) |
+| `BREVO_API_KEY` | chave API (se `EMAIL_PROVIDER=brevo`) |
+| `EMAIL_FROM` | `Moto Tracker <seu-email@dominio.com>` |
+| `APP_URL` | URL publica da API no Render |
+| `MP_ACCESS_TOKEN` | token do Mercado Pago |
+| `MP_WEBHOOK_SECRET` | segredo do webhook do Mercado Pago |
 
-> Para gerar chaves seguras, rode no terminal:
-> ```bash
-> python3 -c "import secrets; print(secrets.token_hex(32))"
-> ```
+Para gerar chaves seguras:
 
-### 7. Pegar a URL do backend
-
-Após o deploy concluir, vá em **Settings → Networking → Generate Domain**.
-
-Você receberá uma URL no formato:
-```
-https://mototracker-backend-production.up.railway.app
+```bash
+python -c "import secrets; print(secrets.token_hex(32))"
 ```
 
-### 8. Configurar a URL no app Android
+### 4. Pegue a URL do backend
 
-No arquivo `frontend/src/api/client.js`, troque:
-```js
-const BASE_URL = 'https://SEU-NOVO-APP.railway.app';
+A URL do servico web fica no formato:
+
+```text
+https://mototracker-api.onrender.com
 ```
-por:
-```js
-const BASE_URL = 'https://mototracker-backend-production.up.railway.app';
+
+### 5. Configure a URL no app Android
+
+A URL base do backend fica em `MotoTracker_App_Android/app.json`:
+
+```json
+{
+  "expo": {
+    "extra": {
+      "apiUrl": "https://SEU-BACKEND.onrender.com"
+    }
+  }
+}
 ```
+
+O app consome essa URL via `app.config.js` e `src/api/client.js`.
 
 ---
 
-## 🧪 Testar localmente
+## Testar localmente
 
 ```bash
-# Instalar dependências
 pip install -r requirements.txt
-
-# Criar arquivo .env (copie o .env.example e preencha)
-cp .env.example .env
-
-# Rodar servidor
 python app.py
 ```
 
-A API estará disponível em `http://localhost:5000`.
+A API ficara disponivel em `http://localhost:5000`.
 
-### Testar endpoints:
+### Endpoints de smoke
 
 ```bash
-# Health check
 curl http://localhost:5000/health
 
-# Registrar usuário
 curl -X POST http://localhost:5000/api/auth/register \
   -H "Content-Type: application/json" \
-  -d '{"name":"João","email":"joao@email.com","password":"123456"}'
+  -d "{\"name\":\"Joao\",\"email\":\"joao@email.com\",\"password\":\"12345678\"}"
 
-# Login
 curl -X POST http://localhost:5000/api/auth/login \
   -H "Content-Type: application/json" \
-  -d '{"email":"joao@email.com","password":"123456"}'
+  -d "{\"email\":\"joao@email.com\",\"password\":\"12345678\"}"
 ```
 
 ---
 
-## 📋 Rotas disponíveis
+## Rotas principais
 
-| Método | Rota                         | Descrição                  |
-|--------|------------------------------|----------------------------|
-| GET    | `/health`                    | Health check               |
-| POST   | `/api/auth/register`         | Cadastro                   |
-| POST   | `/api/auth/login`            | Login (retorna JWT)        |
-| GET    | `/api/me`                    | Dados do usuário logado    |
-| GET    | `/api/summary`               | Resumo do mês              |
-| GET    | `/api/entries`               | Listar registros de ganhos |
-| POST   | `/api/entries`               | Criar registro             |
-| DELETE | `/api/entries/:id`           | Deletar registro           |
-| GET    | `/api/gastos`                | Listar gastos              |
-| POST   | `/api/gastos`                | Criar gasto                |
-| DELETE | `/api/gastos/:id`            | Deletar gasto              |
-| GET    | `/api/parts`                 | Listar peças/manutenção    |
-| POST   | `/api/parts`                 | Adicionar peça             |
-| PUT    | `/api/parts/:id`             | Atualizar peça             |
-| DELETE | `/api/parts/:id`             | Remover peça               |
-| POST   | `/api/parts/:id/troca`       | Registrar troca de peça    |
+- `GET /health`
+- `POST /api/auth/register`
+- `POST /api/auth/login`
+- `GET /api/me`
+- `GET /api/summary`
+- `GET/POST /api/entries`
+- `GET/POST /api/gastos`
+- `GET/POST /api/parts`
+- `GET /api/maintenance/alerts`
+- `POST /api/subscription/create`
+- `POST /api/subscription/pix`
+- `POST /api/subscription/cancel`

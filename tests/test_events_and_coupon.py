@@ -73,6 +73,45 @@ class EventsAndCouponTestCase(unittest.TestCase):
         self.assertEqual(fake_sub.plan, 'pro')
         self.assertIsNotNone(fake_sub.expiry_date)
 
+    def test_cancel_subscription_rejects_one_time_payment_reference(self):
+        fake_sub = SimpleNamespace(
+            plan='pro',
+            status='active',
+            mp_subscription_id='123456789',
+        )
+
+        with app.app_context():
+            with patch('routes.subscription.current_user', return_value=SimpleNamespace(id=1)):
+                with patch('routes.subscription.get_or_create_subscription', return_value=fake_sub):
+                    response = self.client.post('/api/subscription/cancel', headers=self.auth_headers)
+
+        self.assertEqual(response.status_code, 400)
+        payload = response.get_json()
+        self.assertIn('renovaÃ§Ã£o automÃ¡tica', payload.get('error', ''))
+
+    def test_cancel_subscription_cancels_recurring_preapproval(self):
+        class DummyResponse:
+            def raise_for_status(self):
+                return None
+
+        fake_sub = SimpleNamespace(
+            plan='pro',
+            status='active',
+            mp_subscription_id='2c938084726fca480172750000000000',
+        )
+
+        with app.app_context():
+            with patch('routes.subscription.current_user', return_value=SimpleNamespace(id=1)):
+                with patch('routes.subscription.get_or_create_subscription', return_value=fake_sub):
+                    with patch('routes.subscription.mp_access_token', return_value='token-ok'):
+                        with patch('routes.subscription.requests.patch', return_value=DummyResponse()):
+                            with patch('routes.subscription.db.session.commit') as commit_mock:
+                                response = self.client.post('/api/subscription/cancel', headers=self.auth_headers)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(fake_sub.status, 'cancelled')
+        commit_mock.assert_called_once()
+
     def test_admin_user_activity_returns_200(self):
         def build_query(results):
             query = MagicMock()

@@ -24,12 +24,20 @@ def celery_init_app(app: Flask) -> Celery:
 
 app = Flask(__name__)
 
+_PROCESS_ROLE = (os.environ.get('APP_PROCESS_ROLE') or 'web').strip().lower()
+_IS_WORKER_PROCESS = _PROCESS_ROLE == 'worker'
+_IS_PRODUCTION = bool(
+    os.environ.get('RENDER')
+    or os.environ.get('RAILWAY_ENVIRONMENT')
+    or os.environ.get('FLASK_ENV') == 'production'
+)
+
 # ── Chaves obrigatórias — o servidor não sobe sem elas em produção ─────────────
 _SECRET_KEY = os.environ.get('SECRET_KEY')
 _JWT_SECRET = os.environ.get('JWT_SECRET_KEY')
 
 if not _SECRET_KEY or _SECRET_KEY == 'troque-esta-chave-em-producao':
-    if os.environ.get('FLASK_ENV') == 'production' or os.environ.get('RAILWAY_ENVIRONMENT'):
+    if _IS_PRODUCTION and not _IS_WORKER_PROCESS:
         raise RuntimeError(
             "ERRO CRÍTICO: SECRET_KEY não definida ou usando valor padrão inseguro. "
             "Defina a variável de ambiente SECRET_KEY no Railway antes de fazer deploy."
@@ -37,7 +45,7 @@ if not _SECRET_KEY or _SECRET_KEY == 'troque-esta-chave-em-producao':
     _SECRET_KEY = 'dev-only-secret-not-for-production'
 
 if not _JWT_SECRET or _JWT_SECRET == 'jwt-troque-em-producao':
-    if os.environ.get('FLASK_ENV') == 'production' or os.environ.get('RAILWAY_ENVIRONMENT'):
+    if _IS_PRODUCTION and not _IS_WORKER_PROCESS:
         raise RuntimeError(
             "ERRO CRÍTICO: JWT_SECRET_KEY não definida ou usando valor padrão inseguro. "
             "Defina a variável de ambiente JWT_SECRET_KEY no Railway antes de fazer deploy."
@@ -95,10 +103,9 @@ app.config.from_mapping(
 db.init_app(app)
 
 _ALLOW_AUTO_CREATE_ALL = (
-    os.environ.get('ALLOW_AUTO_CREATE_ALL', '').lower() == 'true'
-    or (
-        os.environ.get('FLASK_ENV') != 'production'
-        and not os.environ.get('RAILWAY_ENVIRONMENT')
+    not _IS_WORKER_PROCESS and (
+        os.environ.get('ALLOW_AUTO_CREATE_ALL', '').lower() == 'true'
+        or not _IS_PRODUCTION
     )
 )
 
@@ -111,7 +118,7 @@ migrate = Migrate(app, db)
 
 # Auto-upgrade: aplica migrations pendentes automaticamente no startup (Railway/produção).
 # Em dev local, o db.create_all() acima já cria as tabelas.
-if os.environ.get('RAILWAY_ENVIRONMENT') or os.environ.get('FLASK_ENV') == 'production':
+if _IS_PRODUCTION and not _IS_WORKER_PROCESS:
     with app.app_context():
         try:
             _db_upgrade()

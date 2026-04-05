@@ -159,6 +159,11 @@ def _get_subscription_base_datetime(expiry_date):
     return now
 
 
+def _is_recurring_subscription_id(value) -> bool:
+    raw = str(value or '').strip()
+    return bool(raw) and not raw.isdigit()
+
+
 # ── API: Cartão — cria Preapproval recorrente ─────────────────────────────────
 
 @subscription_bp.route('/api/subscription/create', methods=['POST'])
@@ -325,8 +330,7 @@ def create_pix_payment():
         qr_base64  = pix_data.get('qr_code_base64', '')
         expiration = data.get('date_of_expiration', '')
 
-        sub = get_or_create_subscription(user)
-        sub.mp_subscription_id = str(payment_id)
+        get_or_create_subscription(user)
         
         if used_coupon:
             used_coupon.used_count += 1
@@ -653,16 +657,23 @@ def cancel_subscription():
         return err
 
     sub = get_or_create_subscription(user)
+    recurring_id = str(sub.mp_subscription_id or '').strip()
 
-    if not sub.mp_subscription_id:
-        return jsonify({'error': 'Nenhuma assinatura ativa encontrada.'}), 400
+    if sub.status == 'cancelled':
+        return jsonify({'ok': True, 'already_cancelled': True}), 200
+
+    if not recurring_id:
+        return jsonify({'error': 'Sua conta nÃ£o tem uma assinatura recorrente para cancelar.'}), 400
+
+    if not _is_recurring_subscription_id(recurring_id):
+        return jsonify({'error': 'Seu plano atual nÃ£o possui renovaÃ§Ã£o automÃ¡tica para cancelar.'}), 400
 
     if not mp_access_token():
         return jsonify({'error': 'Pagamentos nao configurados.'}), 500
 
     try:
         r = requests.patch(
-            '{}/preapproval/{}'.format(MP_API, sub.mp_subscription_id),
+            '{}/preapproval/{}'.format(MP_API, recurring_id),
             json={'status': 'cancelled'},
             headers=mp_headers(),
             timeout=10,
