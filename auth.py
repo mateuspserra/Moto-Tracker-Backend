@@ -38,18 +38,28 @@ def _resolve_bypass_admin_id():
     return admin.id if admin else None
 
 
-def make_token(user_id: int) -> str:
+def make_token(user_id: int, is_admin=None) -> str:
     try:
         expiry_days = int(os.environ.get('JWT_EXPIRY_DAYS', '30'))
     except ValueError:
         expiry_days = 30
     if expiry_days < 1:
         expiry_days = 1
+    if is_admin is None:
+        try:
+            from models import User, db  # imports locais para evitar circular
+            user = db.session.get(User, user_id)
+            if user is not None:
+                is_admin = bool(user.is_admin)
+        except Exception:
+            is_admin = None
     payload = {
         'user_id': user_id,
         'exp': datetime.now(timezone.utc) + timedelta(days=expiry_days),
         'iat': datetime.now(timezone.utc),
     }
+    if is_admin is not None:
+        payload['is_admin'] = bool(is_admin)
     return pyjwt.encode(payload, _jwt_secret(), algorithm='HS256')
 
 
