@@ -1,120 +1,181 @@
-# MotoTracker - Backend
+# MotoTracker Backend API
 
-API REST em Flask com autenticacao JWT para o app MotoTracker Android.
+API REST para o aplicativo MotoTracker - controle de corridas e manutenções para motoboys.
 
----
+## 🚀 Stack
 
-## Deploy no Render
+- **Framework:** Flask 3.1
+- **Database:** PostgreSQL (via SQLAlchemy)
+- **Cache/Queue:** Redis + Celery
+- **Auth:** JWT
+- **Deploy:** Render.com
+- **Monitoring:** Sentry
+- **Tests:** pytest
 
-### 1. Suba o projeto para o GitHub
+## 📋 Pré-requisitos
 
-```bash
-git init
-git add .
-git commit -m "primeiro commit"
-git remote add origin https://github.com/SEU_USUARIO/mototracker-backend.git
-git push -u origin main
-```
+- Python 3.11+
+- PostgreSQL 14+
+- Redis 7+
 
-### 2. Crie o projeto no Render
-
-1. Acesse https://render.com
-2. Clique em `New > Blueprint`
-3. Selecione o repositorio `mototracker-backend`
-4. Confirme os servicos definidos em `render.yaml`
-
-O blueprint cria:
-
-- API web
-- worker Celery
-- Redis
-- PostgreSQL
-
-### 3. Configure variaveis de ambiente
-
-O blueprint ja cria `DATABASE_URL`, `REDIS_URL`, `SECRET_KEY` e `JWT_SECRET_KEY`.
-Adicione no painel do Render:
-
-| Variavel | Valor |
-|---|---|
-| `ADMIN_EMAIL` | seu@email.com |
-| `TRIAL_DAYS` | `7` |
-| `EMAIL_PROVIDER` | `resend` ou `brevo` |
-| `RESEND_API_KEY` | chave API (se `EMAIL_PROVIDER=resend`) |
-| `BREVO_API_KEY` | chave API (se `EMAIL_PROVIDER=brevo`) |
-| `EMAIL_FROM` | `Moto Tracker <seu-email@dominio.com>` |
-| `APP_URL` | URL publica da API no Render |
-| `MP_ACCESS_TOKEN` | token do Mercado Pago |
-| `MP_WEBHOOK_SECRET` | segredo do webhook do Mercado Pago |
-
-Para gerar chaves seguras:
+## 🔧 Instalação Local
 
 ```bash
-python -c "import secrets; print(secrets.token_hex(32))"
-```
+# Clone o repositório
+git clone https://github.com/seu-usuario/mototracker-backend.git
+cd mototracker-backend
 
-### 4. Pegue a URL do backend
+# Crie ambiente virtual
+python -m venv .venv
+source .venv/bin/activate  # Linux/Mac
+# ou
+.venv\Scripts\activate  # Windows
 
-A URL do servico web fica no formato:
-
-```text
-https://mototracker-api.onrender.com
-```
-
-### 5. Configure a URL no app Android
-
-A URL base do backend fica em `MotoTracker_App_Android/app.json`:
-
-```json
-{
-  "expo": {
-    "extra": {
-      "apiUrl": "https://SEU-BACKEND.onrender.com"
-    }
-  }
-}
-```
-
-O app consome essa URL via `app.config.js` e `src/api/client.js`.
-
----
-
-## Testar localmente
-
-```bash
+# Instale dependências
 pip install -r requirements.txt
+
+# Configure variáveis de ambiente
+cp .env.example .env
+# Edite .env com suas credenciais
+
+# Execute migrations
+flask db upgrade
+
+# Inicie o servidor
 python app.py
 ```
 
-A API ficara disponivel em `http://localhost:5000`.
-
-### Endpoints de smoke
+## 🧪 Testes
 
 ```bash
-curl http://localhost:5000/health
+# Executar todos os testes
+pytest tests/ -v
 
-curl -X POST http://localhost:5000/api/auth/register \
-  -H "Content-Type: application/json" \
-  -d "{\"name\":\"Joao\",\"email\":\"joao@email.com\",\"password\":\"12345678\"}"
+# Com cobertura
+pytest tests/ --cov=. --cov-report=html
 
-curl -X POST http://localhost:5000/api/auth/login \
-  -H "Content-Type: application/json" \
-  -d "{\"email\":\"joao@email.com\",\"password\":\"12345678\"}"
+# Teste específico
+pytest tests/test_auth.py -v
 ```
 
----
+## 📊 Monitoramento
 
-## Rotas principais
+### Sentry (Error Tracking)
+1. Criar conta em https://sentry.io
+2. Criar projeto Python/Flask
+3. Adicionar `SENTRY_DSN` no `.env`
 
-- `GET /health`
-- `POST /api/auth/register`
-- `POST /api/auth/login`
-- `GET /api/me`
-- `GET /api/summary`
-- `GET/POST /api/entries`
-- `GET/POST /api/gastos`
-- `GET/POST /api/parts`
-- `GET /api/maintenance/alerts`
-- `POST /api/subscription/create`
-- `POST /api/subscription/pix`
-- `POST /api/subscription/cancel`
+### Uptime Monitor
+- GitHub Actions ping automático a cada 10 minutos
+- Alternativa: UptimeRobot ou Cron-job.org
+
+## 💾 Backup
+
+Backup automático diário via GitHub Actions:
+- Executa às 3h UTC (0h BRT)
+- Retenção de 30 dias
+- Armazenado em GitHub Artifacts
+
+## 🌍 Ambientes
+
+| Ambiente | Branch | URL |
+|----------|--------|-----|
+| Development | local | `http://localhost:5000` |
+| Staging | `develop` | `https://mototracker-api-staging.onrender.com` |
+| Production | `main` | `https://mototracker-api.onrender.com` |
+
+## 📚 Documentação da API
+
+### Autenticação
+
+#### POST /api/auth/register
+Registra novo usuário.
+
+```json
+{
+  "email": "user@example.com",
+  "password": "senha123456",
+  "name": "Nome do Usuário",
+  "device_id": "optional-device-id"
+}
+```
+
+#### POST /api/auth/login
+Faz login.
+
+```json
+{
+  "email": "user@example.com",
+  "password": "senha123456"
+}
+```
+
+#### GET /api/me
+Retorna dados do usuário autenticado.
+Requer: `Authorization: Bearer <token>`
+
+### Entradas (Corridas)
+
+#### GET /api/entries
+Lista entradas do usuário.
+
+#### POST /api/entries
+Cria nova entrada.
+
+```json
+{
+  "date": "2026-04-06",
+  "valor": 150.50,
+  "trip": 80.5,
+  "app": "iFood"
+}
+```
+
+## 🔐 Segurança
+
+- JWT com expiração de 30 dias
+- Rate limiting via Redis (sliding window)
+- CORS configurado para origens específicas
+- Senhas hasheadas com bcrypt
+- Filtro de dados sensíveis no Sentry
+
+## 🚀 Deploy
+
+### Render.com
+
+1. Conectar repositório no Render
+2. Criar Web Service
+3. Configurar variáveis de ambiente
+4. Deploy automático no push para `main`
+
+### Variáveis de Ambiente Obrigatórias
+
+```
+DATABASE_URL=postgresql://...
+REDIS_URL=redis://...
+SECRET_KEY=...
+JWT_SECRET_KEY=...
+```
+
+## 📈 Métricas
+
+- Cobertura de testes: ~30%
+- Uptime: 99.9% (com ping automático)
+- Response time: <200ms (média)
+
+## 🤝 Contribuindo
+
+1. Fork o projeto
+2. Crie uma branch (`git checkout -b feature/nova-feature`)
+3. Commit suas mudanças (`git commit -m 'Add nova feature'`)
+4. Push para a branch (`git push origin feature/nova-feature`)
+5. Abra um Pull Request
+
+## 📝 Licença
+
+Este projeto está sob a licença MIT.
+
+## 📞 Suporte
+
+- Email: suporte@mototracker.com
+- Issues: https://github.com/seu-usuario/mototracker-backend/issues

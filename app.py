@@ -10,6 +10,13 @@ from models import db, User, Waitlist
 from celery import Celery, Task
 from sqlalchemy import text
 
+# Inicializar Sentry para monitoramento de erros
+try:
+    from sentry_config import init_sentry
+    _SENTRY_AVAILABLE = True
+except ImportError:
+    _SENTRY_AVAILABLE = False
+
 def celery_init_app(app: Flask) -> Celery:
     class FlaskTask(Task):
         def __call__(self, *args: object, **kwargs: object) -> object:
@@ -23,6 +30,10 @@ def celery_init_app(app: Flask) -> Celery:
     return celery_app
 
 app = Flask(__name__)
+
+# Inicializar Sentry
+if _SENTRY_AVAILABLE:
+    init_sentry(app)
 
 _PROCESS_ROLE = (os.environ.get('APP_PROCESS_ROLE') or 'web').strip().lower()
 _IS_WORKER_PROCESS = _PROCESS_ROLE == 'worker'
