@@ -11,11 +11,13 @@ from celery import Celery, Task
 from sqlalchemy import text
 
 # Inicializar Sentry para monitoramento de erros
-try:
-    from sentry_config import init_sentry
-    _SENTRY_AVAILABLE = True
-except ImportError:
-    _SENTRY_AVAILABLE = False
+# TEMPORARIAMENTE DESABILITADO - causando exit code 3
+_SENTRY_AVAILABLE = False
+# try:
+#     from sentry_config import init_sentry
+#     _SENTRY_AVAILABLE = True
+# except ImportError:
+#     _SENTRY_AVAILABLE = False
 
 def celery_init_app(app: Flask) -> Celery:
     class FlaskTask(Task):
