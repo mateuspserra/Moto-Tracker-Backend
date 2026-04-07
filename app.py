@@ -136,7 +136,7 @@ if _IS_PRODUCTION and not _IS_WORKER_PROCESS:
         try:
             _db_upgrade()
         except Exception as _e:
-            app.logger.warning(f'[startup] flask db upgrade falhou (pode ser normal no primeiro deploy): {_e}')
+            app.logger.exception(f'[startup] flask db upgrade falhou (pode ser normal no primeiro deploy): {_e}')
 
 # _ensure_google_auth_columns removida — colunas já existem e são gerenciadas pelo Flask-Migrate
 
