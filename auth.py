@@ -77,7 +77,14 @@ def jwt_required(f):
             return jsonify({'error': 'Token não fornecido'}), 401
         token = auth_header.split(' ', 1)[1]
         try:
-            payload = pyjwt.decode(token, _jwt_secret(), algorithms=['HS256'])
+            # Evita falsos 401 quando um token recem-emitido cai em outro
+            # processo/instancia com pequeno clock skew no deploy.
+            payload = pyjwt.decode(
+                token,
+                _jwt_secret(),
+                algorithms=['HS256'],
+                options={'verify_iat': False},
+            )
             g.current_user_id = payload['user_id']
         except pyjwt.ExpiredSignatureError:
             return jsonify({'error': 'Token expirado'}), 401

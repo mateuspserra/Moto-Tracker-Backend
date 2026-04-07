@@ -91,6 +91,17 @@ def _set_config(key, value):
     db.session.commit()
 
 
+def _safe_metric(label, default, fn):
+    try:
+        return fn()
+    except Exception as exc:
+        db.session.rollback()
+        current_app.logger.exception(
+            f'[admin.stats] falha ao calcular {label}: {exc}'
+        )
+        return default
+
+
 _SEMVER_RE = re.compile(r'^\s*(\d+)\.(\d+)\.(\d+)\s*$')
 
 
@@ -131,27 +142,53 @@ def admin_stats():
     if err: return err
 
     total_users   = User.query.count()
-    pro_users     = Subscription.query.filter(
-        Subscription.plan == 'pro',
-        Subscription.status.in_(['active', 'trial', 'lifetime'])
-    ).count()
-    free_users    = total_users - pro_users
-    trial_users   = Subscription.query.filter_by(status='trial').count()
-    expired_users = Subscription.query.filter_by(status='expired').count()
-    banned_users  = Subscription.query.filter_by(status='banned').count()
-    support_open_tickets = SupportTicket.query.filter_by(status='open').count()
-    support_replied_tickets = SupportTicket.query.filter_by(status='replied').count()
+    pro_users     = _safe_metric(
+        'pro_users',
+        0,
+        lambda: Subscription.query.filter(
+            Subscription.plan == 'pro',
+            Subscription.status.in_(['active', 'trial', 'lifetime'])
+        ).count(),
+    )
+    free_users    = max(total_users - pro_users, 0)
+    trial_users   = _safe_metric(
+        'trial_users', 0, lambda: Subscription.query.filter_by(status='trial').count()
+    )
+    expired_users = _safe_metric(
+        'expired_users', 0, lambda: Subscription.query.filter_by(status='expired').count()
+    )
+    banned_users  = _safe_metric(
+        'banned_users', 0, lambda: Subscription.query.filter_by(status='banned').count()
+    )
+    support_open_tickets = _safe_metric(
+        'support_open_tickets', 0, lambda: SupportTicket.query.filter_by(status='open').count()
+    )
+    support_replied_tickets = _safe_metric(
+        'support_replied_tickets',
+        0,
+        lambda: SupportTicket.query.filter_by(status='replied').count(),
+    )
     support_active_tickets = support_open_tickets + support_replied_tickets
 
     week_ago    = datetime.now(timezone.utc) - timedelta(days=7)
     today_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
-    new_week  = User.query.filter(User.created_at >= week_ago).count()
-    new_today = User.query.filter(User.created_at >= today_start).count()
+    new_week  = _safe_metric(
+        'new_week', 0, lambda: User.query.filter(User.created_at >= week_ago).count()
+    )
+    new_today = _safe_metric(
+        'new_today', 0, lambda: User.query.filter(User.created_at >= today_start).count()
+    )
 
     plan_price  = float(os.environ.get('PLAN_PRICE', '12.90'))
-    active_paid = Subscription.query.filter_by(plan='pro', status='active').count()
+    active_paid = _safe_metric(
+        'active_paid', 0, lambda: Subscription.query.filter_by(plan='pro', status='active').count()
+    )
     mrr         = round(active_paid * plan_price, 2)
-    push_count  = User.query.filter(User.push_token != None, User.push_token != '').count()
+    push_count  = _safe_metric(
+        'push_count',
+        0,
+        lambda: User.query.filter(User.push_token != None, User.push_token != '').count(),
+    )
     online_window_seconds = int(_get_config('online_window_seconds', os.environ.get('ONLINE_WINDOW_SECONDS', '300')) or 300)
     now_ts = int(datetime.now(timezone.utc).timestamp())
     online_cutoff = now_ts - online_window_seconds
