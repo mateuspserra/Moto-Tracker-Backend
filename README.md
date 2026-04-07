@@ -8,7 +8,7 @@ API REST para o aplicativo MotoTracker - controle de corridas e manutenções pa
 - **Database:** PostgreSQL (via SQLAlchemy)
 - **Cache/Queue:** Redis + Celery
 - **Auth:** JWT
-- **Deploy:** Render.com
+- **Deploy:** Railway
 - **Monitoring:** Sentry
 - **Tests:** pytest
 
@@ -81,8 +81,8 @@ Backup automático diário via GitHub Actions:
 | Ambiente | Branch | URL |
 |----------|--------|-----|
 | Development | local | `http://localhost:5000` |
-| Staging | `develop` | `https://mototracker-api-staging.onrender.com` |
-| Production | `main` | `https://mototracker-api.onrender.com` |
+| Preview / Staging | `develop` | Configure um serviÃ§o Railway dedicado ou use `EXPO_PUBLIC_API_URL_PREVIEW` |
+| Production | `main` | `https://mototrackerandroid.up.railway.app` |
 
 ## 📚 Documentação da API
 
@@ -141,12 +141,13 @@ Cria nova entrada.
 
 ## 🚀 Deploy
 
-### Render.com
+### Railway
 
-1. Conectar repositório no Render
-2. Criar Web Service
-3. Configurar variáveis de ambiente
-4. Deploy automático no push para `main`
+1. Conectar o repositório no Railway
+2. Criar os serviços `web`, `worker` e `beat` a partir do mesmo repo
+3. Usar os arquivos `/railway.web.toml`, `/railway.worker.toml` e `/railway.beat.toml`
+4. Configurar as variáveis de ambiente compartilhadas
+5. Habilitar deploy automático no push para `main`
 
 ### Variáveis de Ambiente Obrigatórias
 
@@ -155,6 +156,9 @@ DATABASE_URL=postgresql://...
 REDIS_URL=redis://...
 SECRET_KEY=...
 JWT_SECRET_KEY=...
+ADMIN_EMAIL=...
+FLASK_ENV=production
+RAILWAY_ENVIRONMENT=production
 ```
 
 ## 📈 Métricas

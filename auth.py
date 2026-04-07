@@ -22,7 +22,11 @@ def _jwt_secret() -> str:
 
 def _admin_bypass_auth_enabled() -> bool:
     # Bloqueado em produção — apenas dev local
-    if os.environ.get('RENDER') or os.environ.get('FLASK_ENV') == 'production':
+    if (
+        os.environ.get('RENDER')
+        or os.environ.get('RAILWAY_ENVIRONMENT')
+        or os.environ.get('FLASK_ENV') == 'production'
+    ):
         return False
     return os.environ.get('ADMIN_BYPASS_AUTH', 'false').strip().lower() in ('1', 'true', 'yes', 'on')
 
