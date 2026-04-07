@@ -41,6 +41,7 @@ _PROCESS_ROLE = (os.environ.get('APP_PROCESS_ROLE') or 'web').strip().lower()
 _IS_WORKER_PROCESS = _PROCESS_ROLE == 'worker'
 _IS_PRODUCTION = bool(
     os.environ.get('RENDER')
+    or os.environ.get('RAILWAY_ENVIRONMENT')
     or os.environ.get('FLASK_ENV') == 'production'
 )
 
