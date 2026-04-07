@@ -13,13 +13,13 @@ Converts the following columns from VARCHAR(10) to native DATE:
 SQLite (dev): db.create_all() already creates the tables with the correct
 schema, so no SQL is executed on SQLite — the migration is a no-op there.
 
-PostgreSQL (production / Railway): ALTER COLUMN … TYPE DATE USING … performs
+PostgreSQL (production): ALTER COLUMN … TYPE DATE USING … performs
 an in-place, single-pass cast. The USING clause handles:
   • Valid ISO strings  ('2024-01-15') → cast directly via ::DATE
   • Empty strings ('')             → converted to NULL via NULLIF
   • NULL values                    → stay NULL
 
-To apply on Railway:
+To apply in production:
     flask db upgrade
 """
 
