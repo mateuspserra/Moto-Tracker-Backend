@@ -41,6 +41,7 @@ def plan_price():        return float(cfg('PLAN_PRICE', '12.90'))
 def plan_days():         return int(cfg('PLAN_DAYS', '30'))
 def app_url():           return cfg('APP_URL', 'http://localhost:5000').rstrip('/')
 def is_sandbox():        return cfg('MP_SANDBOX', 'false').lower() == 'true'
+def is_production():     return bool(cfg('RENDER') or cfg('FLASK_ENV') == 'production')
 
 def mp_headers():
     return {
@@ -261,7 +262,7 @@ def create_card_subscription():
         return jsonify({'error': 'Timeout ao conectar com Mercado Pago.'}), 500
     except requests.exceptions.ConnectionError as e:
         current_app.logger.error('MP Preapproval ConnectionError: {}'.format(e))
-        return jsonify({'error': 'Sem conexao com Mercado Pago. Verifique egress do Railway. Detalhe: {}'.format(str(e)[:150])}), 500
+        return jsonify({'error': 'Sem conexao com Mercado Pago. Verifique a saida de rede do servidor. Detalhe: {}'.format(str(e)[:150])}), 500
     except requests.RequestException as e:
         current_app.logger.error('MP Preapproval RequestException: {}'.format(e))
         return jsonify({'error': 'Erro de conexao: {}'.format(str(e)[:150])}), 500
@@ -365,7 +366,7 @@ def create_pix_payment():
         return jsonify({'error': 'Timeout ao conectar com Mercado Pago.'}), 500
     except requests.exceptions.ConnectionError as e:
         current_app.logger.error('MP Pix ConnectionError: {}'.format(e))
-        return jsonify({'error': 'Sem conexao com Mercado Pago. Verifique egress do Railway. Detalhe: {}'.format(str(e)[:150])}), 500
+        return jsonify({'error': 'Sem conexao com Mercado Pago. Verifique a saida de rede do servidor. Detalhe: {}'.format(str(e)[:150])}), 500
     except requests.RequestException as e:
         current_app.logger.error('MP Pix RequestException: {}'.format(e))
         return jsonify({'error': 'Erro de conexao: {}'.format(str(e)[:150])}), 500
@@ -446,7 +447,7 @@ def webhook():
     if request.method == 'POST':
         secret = mp_webhook_secret()
         if not secret:
-            if os.environ.get('RAILWAY_ENVIRONMENT') or os.environ.get('FLASK_ENV') == 'production':
+            if is_production():
                 current_app.logger.warning('Webhook MP rejeitado: MP_WEBHOOK_SECRET não configurado')
                 return jsonify({'ok': False, 'error': 'Webhook secret não configurado'}), 403
         elif secret:
@@ -720,7 +721,7 @@ def debug_config():
         r0 = requests.get('https://httpbin.org/get', timeout=5)
         result['rede_externa'] = 'OK (HTTP {})'.format(r0.status_code)
     except requests.exceptions.ConnectionError as e:
-        result['rede_externa'] = 'BLOQUEADA — Railway egress desativado? Detalhe: {}'.format(str(e)[:150])
+        result['rede_externa'] = 'BLOQUEADA — saida de rede do servidor indisponivel? Detalhe: {}'.format(str(e)[:150])
     except Exception as e:
         result['rede_externa'] = 'FALHOU: {}'.format(str(e)[:100])
 

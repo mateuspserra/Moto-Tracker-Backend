@@ -41,7 +41,6 @@ _PROCESS_ROLE = (os.environ.get('APP_PROCESS_ROLE') or 'web').strip().lower()
 _IS_WORKER_PROCESS = _PROCESS_ROLE == 'worker'
 _IS_PRODUCTION = bool(
     os.environ.get('RENDER')
-    or os.environ.get('RAILWAY_ENVIRONMENT')
     or os.environ.get('FLASK_ENV') == 'production'
 )
 
@@ -53,7 +52,7 @@ if not _SECRET_KEY or _SECRET_KEY == 'troque-esta-chave-em-producao':
     if _IS_PRODUCTION and not _IS_WORKER_PROCESS:
         raise RuntimeError(
             "ERRO CRÍTICO: SECRET_KEY não definida ou usando valor padrão inseguro. "
-            "Defina a variável de ambiente SECRET_KEY no Railway antes de fazer deploy."
+            "Defina a variável de ambiente SECRET_KEY no ambiente de deploy antes de publicar."
         )
     _SECRET_KEY = 'dev-only-secret-not-for-production'
 
@@ -61,7 +60,7 @@ if not _JWT_SECRET or _JWT_SECRET == 'jwt-troque-em-producao':
     if _IS_PRODUCTION and not _IS_WORKER_PROCESS:
         raise RuntimeError(
             "ERRO CRÍTICO: JWT_SECRET_KEY não definida ou usando valor padrão inseguro. "
-            "Defina a variável de ambiente JWT_SECRET_KEY no Railway antes de fazer deploy."
+            "Defina a variável de ambiente JWT_SECRET_KEY no ambiente de deploy antes de publicar."
         )
     _JWT_SECRET = 'dev-only-jwt-not-for-production'
 
@@ -86,7 +85,7 @@ CORS(app,
      allow_headers=["Content-Type", "Authorization"],
      methods=["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"])
 
-# ── Proxy fix (Railway) ────────────────────────────────────────────────────────
+# ── Proxy fix (Render / reverse proxy) ────────────────────────────────────────
 from werkzeug.middleware.proxy_fix import ProxyFix
 app.wsgi_app = ProxyFix(app.wsgi_app, x_proto=1, x_host=1)
 
@@ -129,7 +128,7 @@ if _ALLOW_AUTO_CREATE_ALL:
 from flask_migrate import Migrate, upgrade as _db_upgrade
 migrate = Migrate(app, db)
 
-# Auto-upgrade: aplica migrations pendentes automaticamente no startup (Railway/produção).
+# Auto-upgrade: aplica migrations pendentes automaticamente no startup de produção.
 # Em dev local, o db.create_all() acima já cria as tabelas.
 if _IS_PRODUCTION and not _IS_WORKER_PROCESS:
     with app.app_context():
@@ -173,8 +172,8 @@ _RATE_LIMITS = {
 def _get_real_ip() -> str:
     """
     Retorna o IP real do cliente.
-    No Railway, o IP real vem como o ÚLTIMO item do X-Forwarded-For
-    (injetado pelo proxy da plataforma). Aceitar o PRIMEIRO seria
+    Em produção atrás de proxy, o IP confiável costuma vir como o ÚLTIMO
+    item do X-Forwarded-For (injetado pela plataforma). Aceitar o PRIMEIRO seria
     trivialmente bypassável via spoofing.
     """
     fwd = request.headers.get('X-Forwarded-For', '').strip()

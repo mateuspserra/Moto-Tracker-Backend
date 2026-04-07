@@ -1066,7 +1066,7 @@ def admin_deploy():
     github_repo  = os.environ.get('GITHUB_REPO', 'mateuspserra/frontend')
 
     if not github_token:
-        return jsonify({'error': 'GITHUB_ACTIONS_TOKEN não configurado no Railway.'}), 500
+        return jsonify({'error': 'GITHUB_ACTIONS_TOKEN não configurado no backend.'}), 500
 
     try:
         payload = json.dumps({
@@ -1169,7 +1169,7 @@ def admin_build():
     build_workflow = os.environ.get('GITHUB_BUILD_WORKFLOW', 'eas-build.yml')
 
     if not github_token:
-        return jsonify({'error': 'GITHUB_ACTIONS_TOKEN não configurado no Railway.'}), 500
+        return jsonify({'error': 'GITHUB_ACTIONS_TOKEN não configurado no backend.'}), 500
 
     try:
         payload = json.dumps({'ref': 'main', 'inputs': {'profile': profile}}).encode()
@@ -1209,7 +1209,7 @@ def admin_build_status():
     build_workflow = os.environ.get('GITHUB_BUILD_WORKFLOW', 'eas-build.yml')
 
     if not github_token:
-        return jsonify({'error': 'GITHUB_ACTIONS_TOKEN não configurado no Railway.'}), 500
+        return jsonify({'error': 'GITHUB_ACTIONS_TOKEN não configurado no backend.'}), 500
 
     try:
         req = urllib.request.Request(
