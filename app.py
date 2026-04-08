@@ -155,6 +155,9 @@ celery_app.conf.beat_schedule = {
 }
 
 ADMIN_EMAIL = os.environ.get('ADMIN_EMAIL', '').strip().lower()
+ADMIN_PANEL_LOGIN = (os.environ.get('ADMIN_PANEL_LOGIN') or ADMIN_EMAIL).strip().lower()
+ADMIN_PANEL_PASSWORD = os.environ.get('ADMIN_PANEL_PASSWORD', '')
+ADMIN_PANEL_NAME = (os.environ.get('ADMIN_PANEL_NAME') or 'Painel Admin').strip()
 TRIAL_DAYS  = int(os.environ.get('TRIAL_DAYS', '7'))
 
 # ── JWT helpers (centralizados em auth.py) ───────────────────────────────────
@@ -283,6 +286,70 @@ def _run_inline_expiry_sweep_if_due():
         _inline_expiry_lock.release()
 
 
+def _is_panel_admin_login(login_value: str) -> bool:
+    return bool(
+        ADMIN_PANEL_LOGIN
+        and login_value
+        and login_value.strip().lower() == ADMIN_PANEL_LOGIN
+    )
+
+
+def _ensure_panel_admin():
+    """
+    Garante que o admin do painel exista no banco do ambiente novo.
+    Aceita login em formato nÃ£o-RFC, como `mateus@painel`, sem afrouxar a
+    validaÃ§Ã£o dos usuÃ¡rios normais.
+    """
+    if _IS_WORKER_PROCESS or not ADMIN_PANEL_LOGIN or not ADMIN_PANEL_PASSWORD:
+        return
+
+    from models import Subscription
+
+    user = User.query.filter_by(email=ADMIN_PANEL_LOGIN).first()
+    if not user:
+        user = User(
+            email=ADMIN_PANEL_LOGIN,
+            name=ADMIN_PANEL_NAME or 'Painel Admin',
+            is_admin=True,
+            auth_provider='email',
+        )
+        db.session.add(user)
+        db.session.flush()
+
+    changed = False
+    if not user.is_admin:
+        user.is_admin = True
+        changed = True
+    if not user.name:
+        user.name = ADMIN_PANEL_NAME or 'Painel Admin'
+        changed = True
+    if user.auth_provider != 'email':
+        user.auth_provider = 'email'
+        changed = True
+    if not user.password_hash or not user.check_password(ADMIN_PANEL_PASSWORD):
+        user.set_password(ADMIN_PANEL_PASSWORD)
+        changed = True
+
+    sub = user.subscription
+    if not sub:
+        sub = Subscription(user_id=user.id, plan='pro', status='lifetime', expiry_date=None)
+        db.session.add(sub)
+        changed = True
+    elif sub.plan != 'pro' or sub.status != 'lifetime' or sub.expiry_date is not None:
+        sub.plan = 'pro'
+        sub.status = 'lifetime'
+        sub.expiry_date = None
+        changed = True
+
+    if changed:
+        db.session.commit()
+
+
+if not _IS_WORKER_PROCESS:
+    with app.app_context():
+        _ensure_panel_admin()
+
+
 def user_response(user):
     from models import Subscription
     sub = user.subscription
@@ -320,7 +387,7 @@ def user_response(user):
     }
 
 # ── Auth endpoints ─────────────────────────────────────────────────────────────
-from schemas import LoginSchema, RegisterSchema, ForgotPasswordSchema, ResetPasswordSchema, UpdateNameSchema, UpdatePasswordSchema, GoogleTokenSchema
+from schemas import LoginSchema, RegisterSchema, ForgotPasswordSchema, ResetPasswordSchema, UpdateNameSchema, UpdatePasswordSchema, GoogleTokenSchema, validate_string
 
 @app.route('/api/health')
 def health():
@@ -333,15 +400,24 @@ app.add_url_rule('/health', endpoint='health_alias', view_func=health)
 def login():
     if not _check_rate_limit('login'):
         return jsonify({'error': 'Muitas tentativas. Aguarde alguns minutos e tente novamente.'}), 429
+    payload = request.get_json() or {}
+    raw_email = str(payload.get('email') or '').strip().lower()
     try:
-        data = LoginSchema(**(request.get_json() or {}))
+        if _is_panel_admin_login(raw_email):
+            _ensure_panel_admin()
+            email = raw_email
+            password = validate_string(payload.get('password'), 'Senha')
+        else:
+            data = LoginSchema(**payload)
+            email = data.email
+            password = data.password
     except ValueError as e:
         return jsonify({'error': str(e)}), 400
-    if not _check_rate_limit('login', data.email):
+    if not _check_rate_limit('login', email):
         return jsonify({'error': 'Muitas tentativas para este usuário. Aguarde alguns minutos e tente novamente.'}), 429
 
-    user = User.query.filter_by(email=data.email).first()
-    if not user or not user.password_hash or not user.check_password(data.password):
+    user = User.query.filter_by(email=email).first()
+    if not user or not user.password_hash or not user.check_password(password):
         return jsonify({'error': 'Email ou senha incorretos'}), 401
     return jsonify(user_response(user))
 
