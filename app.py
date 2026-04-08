@@ -41,8 +41,7 @@ if _SENTRY_AVAILABLE:
 _PROCESS_ROLE = (os.environ.get('APP_PROCESS_ROLE') or 'web').strip().lower()
 _IS_WORKER_PROCESS = _PROCESS_ROLE == 'worker'
 _IS_PRODUCTION = bool(
-    os.environ.get('RENDER')
-    or os.environ.get('RAILWAY_ENVIRONMENT')
+    os.environ.get('RAILWAY_ENVIRONMENT')
     or os.environ.get('FLASK_ENV') == 'production'
 )
 _INLINE_BACKGROUND_JOBS = os.environ.get('INLINE_BACKGROUND_JOBS', '').lower() == 'true'
@@ -91,7 +90,7 @@ CORS(app,
      allow_headers=["Content-Type", "Authorization"],
      methods=["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"])
 
-# ── Proxy fix (Render / reverse proxy) ────────────────────────────────────────
+# ── Proxy fix (Railway / reverse proxy) ───────────────────────────────────────
 from werkzeug.middleware.proxy_fix import ProxyFix
 app.wsgi_app = ProxyFix(app.wsgi_app, x_proto=1, x_host=1)
 

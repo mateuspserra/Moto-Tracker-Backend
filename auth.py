@@ -35,8 +35,7 @@ def _jwt_decode_secrets() -> list[str]:
 
 def _admin_bypass_auth_enabled() -> bool:
     is_production = bool(
-        os.environ.get('RENDER')
-        or os.environ.get('RAILWAY_ENVIRONMENT')
+        os.environ.get('RAILWAY_ENVIRONMENT')
         or os.environ.get('FLASK_ENV') == 'production'
     )
     # TemporÃ¡rio: em produÃ§Ã£o o painel pode entrar direto sem login manual.
