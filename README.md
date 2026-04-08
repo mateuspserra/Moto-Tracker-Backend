@@ -191,6 +191,18 @@ Nesse modo:
 - a expiração de assinaturas roda no próprio `/health`, no máximo uma vez por hora
 - `Redis` continua recomendado para rate limiting, mas a API sobe mesmo se ele falhar
 
+## Admin do painel
+
+Para manter um login fixo do painel admin em ambiente novo, configure:
+
+```env
+ADMIN_PANEL_LOGIN=mateus@painel.com
+ADMIN_PANEL_PASSWORD=Mateus2110@
+ADMIN_PANEL_NAME=Painel Admin
+```
+
+Se configurado, o backend cria/sincroniza esse usuário admin automaticamente no startup.
+
 ## 📝 Licença
 
 Este projeto está sob a licença MIT.
