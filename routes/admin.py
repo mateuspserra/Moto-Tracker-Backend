@@ -102,6 +102,35 @@ def _safe_metric(label, default, fn):
         return default
 
 
+def _get_github_actions_token():
+    for key in ('GITHUB_ACTIONS_TOKEN', 'GITHUB_TOKEN', 'GITHUB_PAT'):
+        value = str(os.environ.get(key, '') or '').strip()
+        if value:
+            return value, key
+    return '', ''
+
+
+def _get_github_actions_env_presence():
+    return {
+        key: bool(str(os.environ.get(key, '') or '').strip())
+        for key in ('GITHUB_ACTIONS_TOKEN', 'GITHUB_TOKEN', 'GITHUB_PAT')
+    }
+
+
+def _github_actions_config_error():
+    presence = _get_github_actions_env_presence()
+    current_app.logger.error(
+        '[ADMIN] Nenhum token GitHub configurado. envs=%s repo=%s workflow=%s',
+        presence,
+        os.environ.get('GITHUB_REPO', 'mateuspserra/frontend'),
+        os.environ.get('GITHUB_BUILD_WORKFLOW', 'eas-build.yml'),
+    )
+    return jsonify({
+        'error': 'Nenhum token GitHub configurado no backend. Configure GITHUB_ACTIONS_TOKEN, GITHUB_TOKEN ou GITHUB_PAT.',
+        'checked_envs': presence,
+    }), 500
+
+
 _SEMVER_RE = re.compile(r'^\s*(\d+)\.(\d+)\.(\d+)\s*$')
 
 
@@ -1099,8 +1128,10 @@ def admin_deploy():
 
     next_version_suggestion = _bump_semver(deployed_version, 'patch') if version_bump != 'none' else current_version
 
-    github_token = os.environ.get('GITHUB_ACTIONS_TOKEN', '')
+    github_token, github_token_source = _get_github_actions_token()
     github_repo  = os.environ.get('GITHUB_REPO', 'mateuspserra/frontend')
+    if not github_token:
+        return _github_actions_config_error()
 
     if not github_token:
         return jsonify({'error': 'GITHUB_ACTIONS_TOKEN não configurado no backend.'}), 500
@@ -1157,8 +1188,10 @@ def admin_deploy_status():
     _, err = _require_admin()
     if err: return err
 
-    github_token = os.environ.get('GITHUB_ACTIONS_TOKEN', '')
+    github_token, _ = _get_github_actions_token()
     github_repo  = os.environ.get('GITHUB_REPO', 'mateuspserra/frontend')
+    if not github_token:
+        return _github_actions_config_error()
 
     if not github_token:
         return jsonify({'error': 'GITHUB_ACTIONS_TOKEN não configurado.'}), 500
@@ -1201,9 +1234,11 @@ def admin_build():
     data    = request.get_json() or {}
     profile = data.get('profile', 'apk').strip()
 
-    github_token = os.environ.get('GITHUB_ACTIONS_TOKEN', '')
+    github_token, _ = _get_github_actions_token()
     github_repo  = os.environ.get('GITHUB_REPO', 'mateuspserra/frontend')
     build_workflow = os.environ.get('GITHUB_BUILD_WORKFLOW', 'eas-build.yml')
+    if not github_token:
+        return _github_actions_config_error()
 
     if not github_token:
         return jsonify({'error': 'GITHUB_ACTIONS_TOKEN não configurado no backend.'}), 500
@@ -1241,9 +1276,11 @@ def admin_build_status():
     _, err = _require_admin()
     if err: return err
 
-    github_token = os.environ.get('GITHUB_ACTIONS_TOKEN', '')
+    github_token, _ = _get_github_actions_token()
     github_repo  = os.environ.get('GITHUB_REPO', 'mateuspserra/frontend')
     build_workflow = os.environ.get('GITHUB_BUILD_WORKFLOW', 'eas-build.yml')
+    if not github_token:
+        return _github_actions_config_error()
 
     if not github_token:
         return jsonify({'error': 'GITHUB_ACTIONS_TOKEN não configurado no backend.'}), 500

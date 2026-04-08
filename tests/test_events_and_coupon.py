@@ -1,3 +1,4 @@
+import os
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -22,6 +23,34 @@ class EventsAndCouponTestCase(unittest.TestCase):
         self.assertEqual(response.status_code, 429)
         payload = response.get_json()
         self.assertIn('error', payload)
+
+    def test_github_actions_token_helper_accepts_fallback_names(self):
+        with patch.dict(
+            os.environ,
+            {
+                'GITHUB_ACTIONS_TOKEN': '',
+                'GITHUB_TOKEN': 'token-from-github-token',
+                'GITHUB_PAT': 'token-from-pat',
+            },
+            clear=False,
+        ):
+            token, source = admin_routes._get_github_actions_token()
+        self.assertEqual(token, 'token-from-github-token')
+        self.assertEqual(source, 'GITHUB_TOKEN')
+
+    def test_github_actions_token_helper_prefers_primary_env(self):
+        with patch.dict(
+            os.environ,
+            {
+                'GITHUB_ACTIONS_TOKEN': 'token-from-actions',
+                'GITHUB_TOKEN': 'token-from-github-token',
+                'GITHUB_PAT': 'token-from-pat',
+            },
+            clear=False,
+        ):
+            token, source = admin_routes._get_github_actions_token()
+        self.assertEqual(token, 'token-from-actions')
+        self.assertEqual(source, 'GITHUB_ACTIONS_TOKEN')
 
     def test_validate_coupon_invalid_returns_400(self):
         mock_query = MagicMock()

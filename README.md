@@ -162,6 +162,17 @@ FLASK_ENV=production
 RAILWAY_ENVIRONMENT=production
 ```
 
+Para recursos do painel que disparam GitHub Actions, configure um destes tokens:
+
+```env
+GITHUB_ACTIONS_TOKEN=...
+# ou
+GITHUB_TOKEN=...
+# ou
+GITHUB_PAT=...
+GITHUB_REPO=mateuspserra/frontend
+```
+
 ## 📈 Métricas
 
 - Cobertura de testes: ~30%
