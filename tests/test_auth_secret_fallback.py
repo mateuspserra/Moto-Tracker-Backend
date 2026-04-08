@@ -76,8 +76,7 @@ class JwtSecretFallbackTestCase(unittest.TestCase):
         with patch.dict(
             os.environ,
             {
-                'RENDER': '1',
-                'RAILWAY_ENVIRONMENT': '',
+                'RAILWAY_ENVIRONMENT': 'production',
                 'FLASK_ENV': 'production',
                 'ADMIN_BYPASS_AUTH': '',
             },
@@ -89,7 +88,6 @@ class JwtSecretFallbackTestCase(unittest.TestCase):
         with patch.dict(
             os.environ,
             {
-                'RENDER': '',
                 'RAILWAY_ENVIRONMENT': '',
                 'FLASK_ENV': 'development',
                 'ADMIN_BYPASS_AUTH': '',

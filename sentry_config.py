@@ -24,7 +24,10 @@ def init_sentry(app):
         app.logger.info('[SENTRY] SENTRY_DSN não configurado. Monitoramento desabilitado.')
         return
     
-    environment = 'production' if os.environ.get('RENDER') else 'development'
+    environment = 'production' if (
+        os.environ.get('RAILWAY_ENVIRONMENT')
+        or os.environ.get('FLASK_ENV') == 'production'
+    ) else 'development'
     
     sentry_sdk.init(
         dsn=sentry_dsn,
@@ -44,7 +47,12 @@ def init_sentry(app):
         environment=environment,
         
         # Release (versão do app)
-        release=os.environ.get('RENDER_GIT_COMMIT', 'unknown'),
+        release=(
+            os.environ.get('RAILWAY_GIT_COMMIT_SHA')
+            or os.environ.get('RAILWAY_GIT_COMMIT_HASH')
+            or os.environ.get('GIT_COMMIT')
+            or 'unknown'
+        ),
         
         # Enviar PII (Personally Identifiable Information)
         send_default_pii=False,
