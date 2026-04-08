@@ -24,6 +24,7 @@ from datetime import datetime, timezone, date, timedelta
 from flask import Blueprint, jsonify, request, current_app, Response, stream_with_context
 from models import db, User, Subscription, Entry, Gasto, MaintenanceLog, DeviceTrial, AdminLog, AppConfig, Coupon, EmailCampaign, SupportTicket, TicketMessage
 import jwt as pyjwt
+from sqlalchemy.orm import selectinload
 
 # Importar Waitlist apenas se o modelo existir (compatibilidade)
 try:
@@ -99,6 +100,20 @@ def _safe_metric(label, default, fn):
         current_app.logger.exception(
             f'[admin.stats] falha ao calcular {label}: {exc}'
         )
+        return default
+
+
+def _safe_int(value, default):
+    try:
+        return int(str(value).strip())
+    except Exception:
+        return default
+
+
+def _safe_float(value, default):
+    try:
+        return float(str(value).strip())
+    except Exception:
         return default
 
 
@@ -208,7 +223,7 @@ def admin_stats():
         'new_today', 0, lambda: User.query.filter(User.created_at >= today_start).count()
     )
 
-    plan_price  = float(os.environ.get('PLAN_PRICE', '12.90'))
+    plan_price  = _safe_float(os.environ.get('PLAN_PRICE', '12.90'), 12.90)
     active_paid = _safe_metric(
         'active_paid', 0, lambda: Subscription.query.filter_by(plan='pro', status='active').count()
     )
@@ -218,10 +233,25 @@ def admin_stats():
         0,
         lambda: User.query.filter(User.push_token != None, User.push_token != '').count(),
     )
-    online_window_seconds = int(_get_config('online_window_seconds', os.environ.get('ONLINE_WINDOW_SECONDS', '300')) or 300)
+    online_window_seconds = max(
+        60,
+        min(
+            _safe_int(
+                _get_config(
+                    'online_window_seconds',
+                    os.environ.get('ONLINE_WINDOW_SECONDS', '300'),
+                ),
+                300,
+            ),
+            3600,
+        ),
+    )
     now_ts = int(datetime.now(timezone.utc).timestamp())
     online_cutoff = now_ts - online_window_seconds
-    cleanup_window_seconds = int(os.environ.get('PRESENCE_CLEANUP_SECONDS', '604800'))
+    cleanup_window_seconds = max(
+        _safe_int(os.environ.get('PRESENCE_CLEANUP_SECONDS', '604800'), 604800),
+        3600,
+    )
     cleanup_cutoff = now_ts - cleanup_window_seconds
     online_users = 0
     try:
@@ -327,14 +357,14 @@ def admin_list_users():
     _, err = _require_admin()
     if err: return err
 
-    page     = int(request.args.get('page', 1))
-    per_page = int(request.args.get('per_page', 25))
+    page     = max(_safe_int(request.args.get('page', 1), 1), 1)
+    per_page = min(max(_safe_int(request.args.get('per_page', 25), 25), 1), 100)
     search   = request.args.get('search', '').strip()
     status_f = request.args.get('status', '')
     plan_f   = request.args.get('plan', '')
     mp_id_f  = request.args.get('mp_id', '').strip()
 
-    query = User.query.outerjoin(Subscription)
+    query = User.query.options(selectinload(User.subscription)).outerjoin(Subscription)
     if search:
         query = query.filter(db.or_(User.email.ilike(f'%{search}%'), User.name.ilike(f'%{search}%')))
     if mp_id_f:
@@ -507,6 +537,11 @@ def admin_user_activity(uid):
     maintenance = MaintenanceLog.query.filter_by(user_id=uid).order_by(MaintenanceLog.created_at.desc()).limit(limit).all()
     tickets = SupportTicket.query.filter_by(user_id=uid).order_by(SupportTicket.created_at.desc()).limit(limit).all()
     admin_logs = AdminLog.query.filter_by(target_id=uid).order_by(AdminLog.created_at.desc()).limit(limit).all()
+    admin_ids = {al.admin_id for al in admin_logs if al.admin_id}
+    admin_lookup = {}
+    if admin_ids:
+        admin_rows = User.query.filter(User.id.in_(admin_ids)).with_entities(User.id, User.email).all()
+        admin_lookup = {admin_id: email for admin_id, email in admin_rows}
 
     timeline = []
     for e in entries:
@@ -538,12 +573,11 @@ def admin_user_activity(uid):
             'detail': f'Status: {t.status}'
         })
     for al in admin_logs:
-        admin_user = db.session.get(User, al.admin_id)
         timeline.append({
             'type': 'admin',
             'title': f'Ação Admin: {al.action}',
             'date': al.created_at.isoformat() if al.created_at else None,
-            'detail': f'Por: {admin_user.email if admin_user else "Admin"} - {al.detail}'
+            'detail': f'Por: {admin_lookup.get(al.admin_id, "Admin")} - {al.detail}'
         })
 
     # Ordena por data decrescente
@@ -865,10 +899,10 @@ def admin_get_config():
         'maintenance_mode':  _get_config('maintenance_mode', 'false').lower() == 'true',
         'maintenance_msg':   _get_config('maintenance_msg', 'App em manutenção. Voltamos em breve! 🔧'),
         'maintenance_eta':   _get_config('maintenance_eta', ''),
-        'online_window_seconds': int(_get_config('online_window_seconds', os.environ.get('ONLINE_WINDOW_SECONDS', '300')) or 300),
-        'trial_days':        int(os.environ.get('TRIAL_DAYS', '7')),
-        'plan_price':        float(os.environ.get('PLAN_PRICE', '12.90')),
-        'plan_days':         int(os.environ.get('PLAN_DAYS', '30')),
+        'online_window_seconds': _safe_int(_get_config('online_window_seconds', os.environ.get('ONLINE_WINDOW_SECONDS', '300')), 300),
+        'trial_days':        _safe_int(os.environ.get('TRIAL_DAYS', '7'), 7),
+        'plan_price':        _safe_float(os.environ.get('PLAN_PRICE', '12.90'), 12.90),
+        'plan_days':         _safe_int(os.environ.get('PLAN_DAYS', '30'), 30),
         'app_url':           os.environ.get('APP_URL', ''),
         'mp_sandbox':        os.environ.get('MP_SANDBOX', 'false').lower() == 'true',
         'mp_configured':     bool(os.environ.get('MP_ACCESS_TOKEN', '')),
@@ -965,8 +999,8 @@ def admin_get_logs():
     _, err = _require_admin()
     if err: return err
 
-    page     = int(request.args.get('page', 1))
-    per_page = int(request.args.get('per_page', 30))
+    page     = max(_safe_int(request.args.get('page', 1), 1), 1)
+    per_page = min(max(_safe_int(request.args.get('per_page', 30), 30), 1), 100)
     action_f = request.args.get('action', '')
     target_id_f = request.args.get('target_id', '')
 
@@ -982,14 +1016,22 @@ def admin_get_logs():
     query = query.order_by(AdminLog.created_at.desc())
     total = query.count()
     logs  = query.offset((page - 1) * per_page).limit(per_page).all()
+    user_ids = {
+        user_id
+        for log in logs
+        for user_id in (log.admin_id, log.target_id)
+        if user_id
+    }
+    user_lookup = {}
+    if user_ids:
+        user_rows = User.query.filter(User.id.in_(user_ids)).with_entities(User.id, User.email).all()
+        user_lookup = {user_id: email for user_id, email in user_rows}
 
     result = []
     for log in logs:
-        admin_user  = db.session.get(User, log.admin_id)
-        target_user = db.session.get(User, log.target_id) if log.target_id else None
         d = log.to_dict()
-        d['admin_email']  = admin_user.email  if admin_user  else '?'
-        d['target_email'] = target_user.email if target_user else None
+        d['admin_email']  = user_lookup.get(log.admin_id, '?')
+        d['target_email'] = user_lookup.get(log.target_id) if log.target_id else None
         result.append(d)
 
     return jsonify({'logs': result, 'total': total, 'page': page,
@@ -1873,7 +1915,10 @@ def admin_get_tickets():
 
     status_filter = request.args.get('status', '') # open, replied, closed
 
-    q = SupportTicket.query
+    q = SupportTicket.query.options(
+        selectinload(SupportTicket.user),
+        selectinload(SupportTicket.messages),
+    )
     if status_filter:
         q = q.filter_by(status=status_filter)
 
@@ -1897,7 +1942,10 @@ def admin_get_ticket(ticket_id):
     _, err = _require_admin()
     if err: return err
 
-    ticket = db.session.get(SupportTicket, ticket_id)
+    ticket = SupportTicket.query.options(
+        selectinload(SupportTicket.user),
+        selectinload(SupportTicket.messages),
+    ).filter_by(id=ticket_id).first()
     if not ticket:
         return jsonify({'error': 'Chamado não encontrado'}), 404
 
