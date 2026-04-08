@@ -9,6 +9,7 @@ from flask_cors import CORS
 from models import db, User, Waitlist
 from celery import Celery, Task
 from sqlalchemy import text
+from threading import Lock
 
 # Inicializar Sentry para monitoramento de erros
 # TEMPORARIAMENTE DESABILITADO - causando exit code 3
@@ -44,6 +45,10 @@ _IS_PRODUCTION = bool(
     or os.environ.get('RAILWAY_ENVIRONMENT')
     or os.environ.get('FLASK_ENV') == 'production'
 )
+_INLINE_BACKGROUND_JOBS = os.environ.get('INLINE_BACKGROUND_JOBS', '').lower() == 'true'
+_INLINE_EXPIRY_SWEEP = os.environ.get('INLINE_EXPIRY_SWEEP', '').lower() == 'true'
+_EXPIRY_SWEEP_INTERVAL_SECONDS = int(os.environ.get('EXPIRY_SWEEP_INTERVAL_SECONDS', '3600'))
+_inline_expiry_lock = Lock()
 
 # ── Chaves obrigatórias — o servidor não sobe sem elas em produção ─────────────
 _SECRET_KEY = os.environ.get('SECRET_KEY')
@@ -221,6 +226,63 @@ def _check_rate_limit(endpoint: str, subject: str = '') -> bool:
 # jwt_required, current_user e make_token já são importados de auth.py
 
 
+def dispatch_task(task, *args, **kwargs):
+    """
+    Dispara task via Celery quando disponÃ­vel.
+    Em modo web-only (INLINE_BACKGROUND_JOBS=true), executa inline para nÃ£o
+    depender de worker dedicado.
+    """
+    if _INLINE_BACKGROUND_JOBS and not _IS_WORKER_PROCESS:
+        return task(*args, **kwargs)
+    try:
+        return task.delay(*args, **kwargs)
+    except Exception as exc:
+        app.logger.warning(f'[tasks] fallback sÃ­ncrono para {getattr(task, "name", task)}: {exc}')
+        return task(*args, **kwargs)
+
+
+def _run_inline_expiry_sweep_if_due():
+    """
+    Substitui o Celery Beat em ambientes com apenas o processo web.
+    A execuÃ§Ã£o Ã© acionada pelo healthcheck e limitada por timestamp em AppConfig.
+    """
+    if not _INLINE_EXPIRY_SWEEP or _IS_WORKER_PROCESS:
+        return
+    if not _inline_expiry_lock.acquire(blocking=False):
+        return
+    try:
+        from models import AppConfig
+
+        now = datetime.now(timezone.utc)
+        key = 'inline_expire_subscriptions_last_run'
+        row = db.session.get(AppConfig, key)
+        last_run = None
+        if row and row.value:
+            try:
+                last_run = datetime.fromisoformat(row.value)
+            except ValueError:
+                last_run = None
+        if last_run and last_run.tzinfo is None:
+            last_run = last_run.replace(tzinfo=timezone.utc)
+        if last_run and (now - last_run).total_seconds() < _EXPIRY_SWEEP_INTERVAL_SECONDS:
+            return
+
+        if row:
+            row.value = now.isoformat()
+            row.updated_at = now
+        else:
+            row = AppConfig(key=key, value=now.isoformat())
+            db.session.add(row)
+        db.session.commit()
+
+        expire_subscriptions_task()
+    except Exception as exc:
+        db.session.rollback()
+        app.logger.exception(f'[inline-expiry] falha ao executar sweep inline: {exc}')
+    finally:
+        _inline_expiry_lock.release()
+
+
 def user_response(user):
     from models import Subscription
     sub = user.subscription
@@ -262,6 +324,7 @@ from schemas import LoginSchema, RegisterSchema, ForgotPasswordSchema, ResetPass
 
 @app.route('/api/health')
 def health():
+    _run_inline_expiry_sweep_if_due()
     return jsonify({'ok': True, 'ts': datetime.now(timezone.utc).isoformat()})
 
 app.add_url_rule('/health', endpoint='health_alias', view_func=health)
@@ -566,7 +629,7 @@ def send_email_task(to_email, subject, html_body):
         return False
 
 def send_email(to_email, subject, html_body):
-    send_email_task.delay(to_email, subject, html_body)
+    return dispatch_task(send_email_task, to_email, subject, html_body)
 
 
 @app.route('/api/auth/forgot-password', methods=['POST'])

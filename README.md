@@ -175,6 +175,22 @@ RAILWAY_ENVIRONMENT=production
 4. Push para a branch (`git push origin feature/nova-feature`)
 5. Abra um Pull Request
 
+## Modo econômico (apenas `web`)
+
+Se o plano do Railway não permitir criar `worker` e `beat`, o backend pode operar
+com apenas o serviço `web` usando estas variáveis:
+
+```env
+INLINE_BACKGROUND_JOBS=true
+INLINE_EXPIRY_SWEEP=true
+EXPIRY_SWEEP_INTERVAL_SECONDS=3600
+```
+
+Nesse modo:
+- emails são enviados de forma síncrona pelo processo web
+- a expiração de assinaturas roda no próprio `/health`, no máximo uma vez por hora
+- `Redis` continua recomendado para rate limiting, mas a API sobe mesmo se ele falhar
+
 ## 📝 Licença
 
 Este projeto está sob a licença MIT.

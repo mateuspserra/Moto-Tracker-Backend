@@ -911,9 +911,9 @@ def admin_trigger_expire_subs():
     admin, err = _require_admin()
     if err: return err
     try:
-        from app import expire_subscriptions_task
+        from app import dispatch_task, expire_subscriptions_task
         try:
-            expire_subscriptions_task.delay()
+            dispatch_task(expire_subscriptions_task)
             msg = 'Varredura de expiração disparada em background'
         except Exception:
             # Fallback to synchronous execution if Redis/Celery is not running
@@ -1455,9 +1455,9 @@ def admin_waitlist_invite(wid):
         subject = subject.replace('{{name}}', entry.name or 'Motorista')
 
     try:
-        from app import send_email_task
+        from app import dispatch_task, send_email_task
         try:
-            res = send_email_task.delay(entry.email, subject, body_html)
+            res = dispatch_task(send_email_task, entry.email, subject, body_html)
         except Exception:
             try:
                 res = send_email_task(entry.email, subject, body_html)
@@ -1904,8 +1904,8 @@ def admin_reply_ticket(ticket_id):
         subject_mail = f"[MotoTracker] Resposta ao Ticket #{t.id}: {t.subject}"
         body_mail = f"Olá, {t.user.name or 'Motorista'}!\n\nNossa equipe respondeu ao seu chamado ({t.subject}):\n\n\"{msg_text}\"\n\nAcesse o App do MotoTracker para continuar o atendimento.\nEquipe MotoTracker"
         try:
-            from app import send_email_task
-            send_email_task.delay(t.user.email, subject_mail, body_mail)
+            from app import dispatch_task, send_email_task
+            dispatch_task(send_email_task, t.user.email, subject_mail, body_mail)
         except Exception as e:
             current_app.logger.warning(f"Erro ao disparar email de ticket ao usuário: {e}")
 
