@@ -3,7 +3,7 @@ import unittest
 from unittest.mock import patch
 
 from app import app, db
-from auth import make_token
+from auth import make_token, _admin_bypass_auth_enabled
 from models import User
 
 
@@ -71,6 +71,32 @@ class JwtSecretFallbackTestCase(unittest.TestCase):
             self.assertEqual(response.status_code, 200)
             payload = response.get_json()
             self.assertEqual(payload['email'], 'fallback@example.com')
+
+    def test_admin_bypass_defaults_to_true_in_production(self):
+        with patch.dict(
+            os.environ,
+            {
+                'RENDER': '1',
+                'RAILWAY_ENVIRONMENT': '',
+                'FLASK_ENV': 'production',
+                'ADMIN_BYPASS_AUTH': '',
+            },
+            clear=False,
+        ):
+            self.assertTrue(_admin_bypass_auth_enabled())
+
+    def test_admin_bypass_defaults_to_false_outside_production(self):
+        with patch.dict(
+            os.environ,
+            {
+                'RENDER': '',
+                'RAILWAY_ENVIRONMENT': '',
+                'FLASK_ENV': 'development',
+                'ADMIN_BYPASS_AUTH': '',
+            },
+            clear=False,
+        ):
+            self.assertFalse(_admin_bypass_auth_enabled())
 
 
 if __name__ == '__main__':

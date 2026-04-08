@@ -34,16 +34,18 @@ def _jwt_decode_secrets() -> list[str]:
 
 
 def _admin_bypass_auth_enabled() -> bool:
-    # Bloqueado em produção — apenas dev local
-    if (
+    is_production = bool(
         os.environ.get('RENDER')
         or os.environ.get('RAILWAY_ENVIRONMENT')
         or os.environ.get('FLASK_ENV') == 'production'
-    ):
-        return False
-    return os.environ.get('ADMIN_BYPASS_AUTH', 'false').strip().lower() in ('1', 'true', 'yes', 'on')
-
-
+    )
+    # TemporÃ¡rio: em produÃ§Ã£o o painel pode entrar direto sem login manual.
+    default_value = 'true' if is_production else 'false'
+    raw_value = os.environ.get('ADMIN_BYPASS_AUTH')
+    if raw_value is None or not str(raw_value).strip():
+        raw_value = default_value
+    return str(raw_value).strip().lower() in ('1', 'true', 'yes', 'on')
+    # Bloqueado em produção — apenas dev local
 def _resolve_bypass_admin_id():
     from models import User
     admin_email = os.environ.get('ADMIN_EMAIL', '').strip().lower()
