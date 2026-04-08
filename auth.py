@@ -20,6 +20,19 @@ def _jwt_secret() -> str:
     return os.environ.get('JWT_SECRET_KEY', _JWT_SECRET_FALLBACK)
 
 
+def _jwt_decode_secrets() -> list[str]:
+    raw_fallbacks = (
+        os.environ.get('JWT_SECRET_KEY_PREVIOUS', '')
+        or os.environ.get('JWT_SECRET_KEY_FALLBACKS', '')
+    )
+    secrets = []
+    for candidate in [_jwt_secret(), *str(raw_fallbacks).replace(';', ',').split(',')]:
+        secret = str(candidate or '').strip()
+        if secret and secret not in secrets:
+            secrets.append(secret)
+    return secrets or [_JWT_SECRET_FALLBACK]
+
+
 def _admin_bypass_auth_enabled() -> bool:
     # Bloqueado em produção — apenas dev local
     if (
@@ -80,6 +93,26 @@ def jwt_required(f):
         if not auth_header.startswith('Bearer '):
             return jsonify({'error': 'Token não fornecido'}), 401
         token = auth_header.split(' ', 1)[1]
+        expired_error = None
+        for secret in _jwt_decode_secrets():
+            try:
+                # Evita falsos 401 quando um token recem-emitido cai em outro
+                # processo/instancia com pequeno clock skew no deploy.
+                payload = pyjwt.decode(
+                    token,
+                    secret,
+                    algorithms=['HS256'],
+                    options={'verify_iat': False},
+                )
+                g.current_user_id = payload['user_id']
+                return f(*args, **kwargs)
+            except pyjwt.ExpiredSignatureError as exc:
+                expired_error = exc
+                break
+            except pyjwt.InvalidTokenError:
+                continue
+        if expired_error is not None:
+            return jsonify({'error': 'Token expirado'}), 401
         try:
             # Evita falsos 401 quando um token recem-emitido cai em outro
             # processo/instancia com pequeno clock skew no deploy.
