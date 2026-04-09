@@ -2,9 +2,10 @@ import os
 import unittest
 from unittest.mock import MagicMock, patch
 
-from app import app
+from app import app, db
 from auth import make_token
 from datetime import date, datetime, timezone, timedelta
+from models import User
 from types import SimpleNamespace
 import routes.admin as admin_routes
 import routes.support as support_routes
@@ -348,6 +349,67 @@ class EventsAndCouponTestCase(unittest.TestCase):
         self.assertTrue(payload.get('ok'))
         self.assertEqual(payload.get('ticket', {}).get('user_name'), 'Usuário Teste')
         self.assertEqual(payload.get('ticket', {}).get('user_email'), 'user@test.com')
+ 
+ 
+class AdminGrowthRouteTestCase(unittest.TestCase):
+    def setUp(self):
+        app.config['TESTING'] = True
+        app.config['SQLALCHEMY_DATABASE_URI'] = 'sqlite:///:memory:'
+        self.client = app.test_client()
+        self.auth_headers = {'Authorization': f'Bearer {make_token(1, is_admin=True)}'}
+
+        with app.app_context():
+            db.drop_all()
+            db.create_all()
+
+    def tearDown(self):
+        with app.app_context():
+            db.session.remove()
+            db.drop_all()
+
+    def test_admin_growth_returns_grouped_daily_series(self):
+        today = date.today()
+
+        with app.app_context():
+            db.session.add_all([
+                User(
+                    email='growth-1@test.com',
+                    name='Growth 1',
+                    created_at=datetime(today.year, today.month, today.day, 10, 0, 0) - timedelta(days=2),
+                ),
+                User(
+                    email='growth-2@test.com',
+                    name='Growth 2',
+                    created_at=datetime(today.year, today.month, today.day, 15, 30, 0) - timedelta(days=2),
+                ),
+                User(
+                    email='growth-3@test.com',
+                    name='Growth 3',
+                    created_at=datetime(today.year, today.month, today.day, 9, 15, 0),
+                ),
+            ])
+            db.session.commit()
+
+            with patch('routes.admin.current_user', return_value=SimpleNamespace(id=1, is_admin=True, email='admin@test.com')):
+                response = self.client.get('/api/admin/growth?days=3', headers=self.auth_headers)
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.get_json()
+        self.assertEqual(len(payload), 3)
+
+        counts_by_day = {item['date']: item['count'] for item in payload}
+        self.assertEqual(counts_by_day[(today - timedelta(days=2)).isoformat()], 2)
+        self.assertEqual(counts_by_day[(today - timedelta(days=1)).isoformat()], 0)
+        self.assertEqual(counts_by_day[today.isoformat()], 1)
+
+    def test_admin_growth_defaults_when_days_is_invalid(self):
+        with app.app_context():
+            with patch('routes.admin.current_user', return_value=SimpleNamespace(id=1, is_admin=True, email='admin@test.com')):
+                response = self.client.get('/api/admin/growth?days=abc', headers=self.auth_headers)
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.get_json()
+        self.assertEqual(len(payload), 30)
 
 
 if __name__ == '__main__':

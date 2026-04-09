@@ -25,6 +25,7 @@ from flask import Blueprint, jsonify, request, current_app, Response, stream_wit
 from models import db, User, Subscription, Entry, Gasto, MaintenanceLog, DeviceTrial, AdminLog, AppConfig, Coupon, EmailCampaign, SupportTicket, TicketMessage
 import jwt as pyjwt
 from sqlalchemy.orm import selectinload
+from sqlalchemy import func
 
 # Importar Waitlist apenas se o modelo existir (compatibilidade)
 try:
@@ -115,6 +116,21 @@ def _safe_float(value, default):
         return float(str(value).strip())
     except Exception:
         return default
+
+
+def _date_bucket_key(value):
+    if value is None:
+        return None
+    if isinstance(value, str):
+        return value[:10]
+    if isinstance(value, datetime):
+        return value.date().isoformat()
+    if isinstance(value, date):
+        return value.isoformat()
+    try:
+        return value.isoformat()[:10]
+    except Exception:
+        return str(value)[:10]
 
 
 def _get_github_actions_token():
@@ -338,14 +354,36 @@ def admin_growth():
     _, err = _require_admin()
     if err: return err
 
-    days   = int(request.args.get('days', 30))
+    days = min(max(_safe_int(request.args.get('days', 30), 30), 1), 365)
+    start_day = date.today() - timedelta(days=days - 1)
+    start_dt = datetime(start_day.year, start_day.month, start_day.day)
+    counts_by_day = {}
+
+    try:
+        rows = (
+            db.session.query(
+                func.date(User.created_at).label('created_day'),
+                func.count(User.id).label('total'),
+            )
+            .filter(User.created_at.isnot(None))
+            .filter(User.created_at >= start_dt)
+            .group_by(func.date(User.created_at))
+            .all()
+        )
+        for row in rows:
+            bucket = _date_bucket_key(row.created_day)
+            if bucket:
+                counts_by_day[bucket] = int(row.total or 0)
+    except Exception as exc:
+        db.session.rollback()
+        current_app.logger.exception(
+            f'[admin.growth] falha ao calcular crescimento: {exc}'
+        )
+
     result = []
     for i in range(days - 1, -1, -1):
-        d       = date.today() - timedelta(days=i)
-        d_start = datetime(d.year, d.month, d.day, 0, 0, 0, tzinfo=timezone.utc)
-        d_end   = datetime(d.year, d.month, d.day, 23, 59, 59, tzinfo=timezone.utc)
-        count   = User.query.filter(User.created_at >= d_start, User.created_at <= d_end).count()
-        result.append({'date': d.isoformat(), 'count': count})
+        d = date.today() - timedelta(days=i)
+        result.append({'date': d.isoformat(), 'count': counts_by_day.get(d.isoformat(), 0)})
     return jsonify(result)
 
 
