@@ -45,6 +45,14 @@ def _admin_bypass_auth_enabled() -> bool:
         raw_value = default_value
     return str(raw_value).strip().lower() in ('1', 'true', 'yes', 'on')
     # Bloqueado em produção — apenas dev local
+def _admin_bypass_request_allowed() -> bool:
+    try:
+        path = str(request.path or '')
+    except Exception:
+        return False
+    return path.startswith('/api/admin')
+
+
 def _resolve_bypass_admin_id():
     from models import User
     admin_email = os.environ.get('ADMIN_EMAIL', '').strip().lower()
@@ -85,7 +93,7 @@ def jwt_required(f):
     """Decorator que exige Bearer JWT válido no header Authorization."""
     @wraps(f)
     def decorated(*args, **kwargs):
-        if _admin_bypass_auth_enabled():
+        if _admin_bypass_auth_enabled() and _admin_bypass_request_allowed():
             admin_id = _resolve_bypass_admin_id()
             if admin_id:
                 g.current_user_id = admin_id
