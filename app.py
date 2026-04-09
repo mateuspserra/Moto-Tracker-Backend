@@ -447,9 +447,12 @@ def register():
     if is_admin:
         sub = Subscription(user_id=user.id, plan='pro', status='lifetime', expiry_date=None)
     else:
-        device_already_used = bool(data.device_id and DeviceTrial.query.filter_by(device_id=data.device_id).first())
+        device_id = (data.device_id or '').strip()
+        device_already_used = bool(
+            device_id and DeviceTrial.query.filter_by(device_id=device_id).first()
+        )
 
-        if device_already_used:
+        if not device_id or device_already_used:
             sub = Subscription(user_id=user.id, plan='free', status='free')
         else:
             trial_end = datetime.now(timezone.utc) + timedelta(days=TRIAL_DAYS)
@@ -459,9 +462,7 @@ def register():
                 status='trial',
                 expiry_date=trial_end,
             )
-            if data.device_id:
-                device_trial = DeviceTrial(device_id=data.device_id, user_id=user.id)
-                db.session.add(device_trial)
+            db.session.add(DeviceTrial(device_id=device_id, user_id=user.id))
 
     db.session.add(sub)
     db.session.commit()
@@ -545,8 +546,10 @@ def google_login():
         sub = Subscription(user_id=user.id, plan='pro', status='lifetime', expiry_date=None)
     else:
         device_id = (data.device_id or '').strip()
-        device_already_used = bool(device_id and DeviceTrial.query.filter_by(device_id=device_id).first())
-        if device_already_used:
+        device_already_used = bool(
+            device_id and DeviceTrial.query.filter_by(device_id=device_id).first()
+        )
+        if not device_id or device_already_used:
             sub = Subscription(user_id=user.id, plan='free', status='free')
         else:
             trial_end = datetime.now(timezone.utc) + timedelta(days=TRIAL_DAYS)
@@ -556,8 +559,7 @@ def google_login():
                 status='trial',
                 expiry_date=trial_end,
             )
-            if device_id:
-                db.session.add(DeviceTrial(device_id=device_id, user_id=user.id))
+            db.session.add(DeviceTrial(device_id=device_id, user_id=user.id))
     db.session.add(sub)
     db.session.commit()
     return jsonify(user_response(user)), 201
