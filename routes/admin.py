@@ -1311,8 +1311,12 @@ def admin_build():
     admin, err = _require_admin()
     if err: return err
 
-    data    = request.get_json() or {}
-    profile = data.get('profile', 'apk').strip()
+    data = request.get_json() or {}
+    profile = str(data.get('profile') or 'production').strip().lower()
+    if profile == 'apk':
+        profile = 'production'
+    if profile not in ('preview', 'production'):
+        return jsonify({'error': 'Perfil inválido. Use preview ou production.'}), 400
 
     github_token, _ = _get_github_actions_token()
     github_repo  = os.environ.get('GITHUB_REPO', 'mateuspserra/frontend')
