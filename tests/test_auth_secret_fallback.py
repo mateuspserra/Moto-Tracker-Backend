@@ -18,9 +18,13 @@ class JwtSecretFallbackTestCase(unittest.TestCase):
             db.create_all()
             user = User(email='fallback@example.com', name='Fallback User')
             user.set_password('senha123456')
+            admin = User(email='admin@example.com', name='Admin User', is_admin=True)
+            admin.set_password('admin123456')
             db.session.add(user)
+            db.session.add(admin)
             db.session.commit()
             self.user_id = user.id
+            self.admin_user_id = admin.id
 
     def tearDown(self):
         with app.app_context():
@@ -95,6 +99,34 @@ class JwtSecretFallbackTestCase(unittest.TestCase):
             clear=False,
         ):
             self.assertFalse(_admin_bypass_auth_enabled())
+
+    def test_admin_bypass_does_not_apply_to_non_admin_routes(self):
+        with patch.dict(
+            os.environ,
+            {
+                'RAILWAY_ENVIRONMENT': 'production',
+                'FLASK_ENV': 'production',
+                'ADMIN_BYPASS_AUTH': '',
+            },
+            clear=False,
+        ):
+            response = self.client.get('/api/me')
+            self.assertEqual(response.status_code, 401)
+
+    def test_admin_bypass_still_applies_to_admin_routes(self):
+        with patch.dict(
+            os.environ,
+            {
+                'RAILWAY_ENVIRONMENT': 'production',
+                'FLASK_ENV': 'production',
+                'ADMIN_BYPASS_AUTH': '',
+            },
+            clear=False,
+        ):
+            response = self.client.get('/api/admin/stats')
+            self.assertEqual(response.status_code, 200)
+            payload = response.get_json()
+            self.assertIn('total_users', payload)
 
 
 if __name__ == '__main__':
