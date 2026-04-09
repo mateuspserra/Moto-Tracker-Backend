@@ -64,17 +64,32 @@ class SubscriptionsTestCase(unittest.TestCase):
         self.assertEqual(data['subscription']['status'], 'free')
         self.assertEqual(data['subscription']['plan'], 'free')
 
+    def test_missing_device_id_does_not_get_trial(self):
+        """Sem device_id estavel nao deve receber trial"""
+        response = self.client.post('/api/auth/register',
+            json={
+                'email': 'sem-device@example.com',
+                'password': 'senha123456',
+                'name': 'Sem Device',
+                'device_id': ''
+            })
+
+        self.assertEqual(response.status_code, 201)
+        data = json.loads(response.data)
+        self.assertEqual(data['subscription']['status'], 'free')
+        self.assertEqual(data['subscription']['plan'], 'free')
+
     def test_admin_gets_lifetime(self):
         """Teste de admin recebe lifetime"""
-        import os
-        os.environ['ADMIN_EMAIL'] = 'admin@example.com'
-        
-        response = self.client.post('/api/auth/register', 
-            json={
-                'email': 'admin@example.com',
-                'password': 'senha123456',
-                'name': 'Admin User'
-            })
+        from unittest.mock import patch
+
+        with patch('app.ADMIN_EMAIL', 'admin@example.com'):
+            response = self.client.post('/api/auth/register', 
+                json={
+                    'email': 'admin@example.com',
+                    'password': 'senha123456',
+                    'name': 'Admin User'
+                })
         
         data = json.loads(response.data)
         self.assertEqual(data['subscription']['status'], 'lifetime')
@@ -101,8 +116,8 @@ class SubscriptionsTestCase(unittest.TestCase):
             sub_dict = sub.to_dict()
             self.assertEqual(sub_dict['plan'], 'pro')
             self.assertEqual(sub_dict['status'], 'trial')
-            self.assertIn('expiry_date', sub_dict)
-            self.assertIn('is_trial', sub_dict)
+            self.assertIn('expires_at', sub_dict)
+            self.assertIsNone(sub_dict['mp_subscription_id'])
 
 
 if __name__ == '__main__':
