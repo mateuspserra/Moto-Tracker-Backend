@@ -1,5 +1,7 @@
 import json
+import io
 import os
+import urllib.error
 import unittest
 from unittest.mock import patch
 
@@ -107,6 +109,69 @@ class AdminReleaseWorkflowRoutingTestCase(unittest.TestCase):
         self.assertIn('/actions/workflows/eas-production.yml/dispatches', req.full_url)
         self.assertEqual(payload['ref'], 'main')
         self.assertEqual(payload['inputs']['action'], 'build')
+
+    def test_build_preview_normalizes_legacy_workflow_name(self):
+        requests = []
+
+        def fake_urlopen(req, timeout=15):
+            requests.append(req)
+            return _DummyResponse(status=204)
+
+        with patch.object(admin_module, '_get_github_actions_token', return_value=('token', 'GITHUB_TOKEN')), \
+             patch.dict(
+                 os.environ,
+                 {
+                     'GITHUB_REPO': 'owner/repo',
+                     'GITHUB_PREVIEW_WORKFLOW': 'eas-build.yml',
+                 },
+                 clear=False,
+             ), \
+             patch('routes.admin.urllib.request.urlopen', side_effect=fake_urlopen):
+            response = self.client.post(
+                '/api/admin/build',
+                json={'profile': 'preview'},
+                headers=self._auth_headers(),
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(requests), 1)
+        req = requests[0]
+        payload = json.loads(req.data.decode())
+
+        self.assertIn('/actions/workflows/eas-preview.yml/dispatches', req.full_url)
+        self.assertEqual(payload['ref'], 'preview')
+        self.assertEqual(payload['inputs']['action'], 'build')
+
+    def test_build_production_follows_github_redirect(self):
+        requests = []
+        redirect_url = 'https://api.github.com/repositories/1170829615/actions/workflows/eas-production.yml/dispatches'
+
+        def fake_urlopen(req, timeout=15):
+            requests.append(req.full_url)
+            if len(requests) == 1:
+                body = json.dumps({'url': redirect_url}).encode()
+                raise urllib.error.HTTPError(
+                    req.full_url,
+                    307,
+                    'Moved Permanently',
+                    {'Location': redirect_url},
+                    io.BytesIO(body),
+                )
+            return _DummyResponse(status=204)
+
+        with patch.object(admin_module, '_get_github_actions_token', return_value=('token', 'GITHUB_TOKEN')), \
+             patch.dict(os.environ, {'GITHUB_REPO': 'owner/repo'}, clear=False), \
+             patch('routes.admin.urllib.request.urlopen', side_effect=fake_urlopen):
+            response = self.client.post(
+                '/api/admin/build',
+                json={'profile': 'production'},
+                headers=self._auth_headers(),
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(requests), 2)
+        self.assertIn('/repos/owner/repo/actions/workflows/eas-production.yml/dispatches', requests[0])
+        self.assertEqual(requests[1], redirect_url)
 
 
 if __name__ == '__main__':
