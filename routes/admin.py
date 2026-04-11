@@ -169,24 +169,44 @@ def _github_repo():
     return repo or default_repo
 
 
+def _normalize_release_workflow(channel, workflow_name):
+    name = str(channel or 'production').strip().lower()
+    raw = str(workflow_name or '').strip()
+    fallback = 'eas-preview.yml' if name == 'preview' else 'eas-production.yml'
+    lowered = raw.lower()
+
+    if lowered in ('eas-build.yml', 'eas-update.yml'):
+        current_app.logger.warning(
+            '[ADMIN] Workflow legado detectado para %s: %s -> %s',
+            name,
+            raw,
+            fallback,
+        )
+        return fallback
+
+    return raw or fallback
+
+
 def _release_target(channel):
     name = str(channel or 'production').strip().lower()
     if name not in ('preview', 'production'):
         name = 'production'
 
     if name == 'preview':
-        workflow = str(
+        workflow = _normalize_release_workflow(
+            'preview',
             os.environ.get('GITHUB_PREVIEW_WORKFLOW', 'eas-preview.yml') or ''
-        ).strip() or 'eas-preview.yml'
+        )
         return {
             'channel': 'preview',
             'git_ref': 'preview',
             'workflow': workflow,
         }
 
-    workflow = str(
+    workflow = _normalize_release_workflow(
+        'production',
         os.environ.get('GITHUB_PRODUCTION_WORKFLOW', 'eas-production.yml') or ''
-    ).strip() or 'eas-production.yml'
+    )
     return {
         'channel': 'production',
         'git_ref': 'main',
@@ -210,20 +230,70 @@ def _workflow_action_from_run(run):
     return ''
 
 
+def _github_api_request(url, github_token, method='GET', payload=None, timeout=15, max_redirects=1):
+    data = None
+    if payload is not None:
+        if isinstance(payload, bytes):
+            data = payload
+        else:
+            data = json.dumps(payload).encode()
+
+    headers = {
+        'Authorization': f'Bearer {github_token}',
+        'Accept': 'application/vnd.github+json',
+        'X-GitHub-Api-Version': '2022-11-28',
+    }
+    if data is not None:
+        headers['Content-Type'] = 'application/json'
+
+    current_url = url
+    remaining_redirects = max_redirects
+
+    while True:
+        req = urllib.request.Request(
+            current_url,
+            data=data,
+            headers=headers,
+            method=method,
+        )
+
+        try:
+            return urllib.request.urlopen(req, timeout=timeout)
+        except urllib.error.HTTPError as exc:
+            if exc.code not in (301, 302, 307, 308) or remaining_redirects <= 0:
+                raise
+
+            body = exc.read().decode(errors='ignore')
+            redirect_url = str(exc.headers.get('Location') or '').strip()
+
+            if not redirect_url and body:
+                try:
+                    redirect_url = str(json.loads(body).get('url') or '').strip()
+                except Exception:
+                    redirect_url = ''
+
+            if not redirect_url:
+                raise
+
+            current_app.logger.warning(
+                '[ADMIN] GitHub redirect detectado: %s -> %s',
+                current_url,
+                redirect_url,
+            )
+            current_url = redirect_url
+            remaining_redirects -= 1
+
+
 def _fetch_workflow_runs(github_repo, github_token, workflows, per_page=5):
     runs = []
 
     for workflow in workflows:
         try:
-            req = urllib.request.Request(
+            with _github_api_request(
                 f'https://api.github.com/repos/{github_repo}/actions/workflows/{workflow}/runs?per_page={per_page}',
-                headers={
-                    'Authorization': f'Bearer {github_token}',
-                    'Accept': 'application/vnd.github+json',
-                    'X-GitHub-Api-Version': '2022-11-28',
-                }
-            )
-            with urllib.request.urlopen(req, timeout=15) as resp:
+                github_token,
+                method='GET',
+            ) as resp:
                 result = json.loads(resp.read())
 
             for run in result.get('workflow_runs', []):
@@ -1300,23 +1370,17 @@ def admin_deploy():
         return jsonify({'error': 'GITHUB_ACTIONS_TOKEN não configurado no backend.'}), 500
 
     try:
-        payload = json.dumps({
+        payload = {
             'ref': target['git_ref'],
             'inputs': {'action': 'update', 'message': message}
-        }).encode()
+        }
 
-        req = urllib.request.Request(
+        with _github_api_request(
             f'https://api.github.com/repos/{github_repo}/actions/workflows/{target["workflow"]}/dispatches',
-            data=payload,
-            headers={
-                'Authorization': f'Bearer {github_token}',
-                'Accept':        'application/vnd.github+json',
-                'Content-Type':  'application/json',
-                'X-GitHub-Api-Version': '2022-11-28',
-            },
-            method='POST'
-        )
-        with urllib.request.urlopen(req, timeout=15) as resp:
+            github_token,
+            method='POST',
+            payload=payload,
+        ) as resp:
             status = resp.status
 
         # Só persiste a versão se ela realmente mudou
@@ -1422,23 +1486,17 @@ def admin_build():
         return jsonify({'error': 'GITHUB_ACTIONS_TOKEN não configurado no backend.'}), 500
 
     try:
-        payload = json.dumps({
+        payload = {
             'ref': target['git_ref'],
             'inputs': {'action': 'build'},
-        }).encode()
+        }
 
-        req = urllib.request.Request(
+        with _github_api_request(
             f'https://api.github.com/repos/{github_repo}/actions/workflows/{target["workflow"]}/dispatches',
-            data=payload,
-            headers={
-                'Authorization': f'Bearer {github_token}',
-                'Accept':        'application/vnd.github+json',
-                'Content-Type':  'application/json',
-                'X-GitHub-Api-Version': '2022-11-28',
-            },
-            method='POST'
-        )
-        with urllib.request.urlopen(req, timeout=15) as resp:
+            github_token,
+            method='POST',
+            payload=payload,
+        ) as resp:
             status = resp.status
 
         _log(
