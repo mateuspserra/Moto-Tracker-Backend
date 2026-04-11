@@ -55,16 +55,23 @@ def upgrade():
     ))
 
     # ── parts.last_troca_date ─────────────────────────────────────────────────
-    # Old rows with '' (empty default) must become NULL, not raise a cast error.
-    bind.execute(text(
-        "ALTER TABLE parts "
-        "ALTER COLUMN last_troca_date TYPE DATE "
-        "USING NULLIF(last_troca_date, '')::DATE"
-    ))
-    # Drop the column-level DEFAULT '' that SQLAlchemy may have set.
+    # Legacy rows may contain '', whitespace, or malformed dates. This column
+    # is nullable, so normalize any non-ISO legacy value to NULL before casting.
+    # Drop the old empty-string default first so PostgreSQL does not try to cast it.
     bind.execute(text(
         "ALTER TABLE parts "
         "ALTER COLUMN last_troca_date DROP DEFAULT"
+    ))
+    bind.execute(text(
+        "ALTER TABLE parts "
+        "ALTER COLUMN last_troca_date TYPE DATE "
+        "USING CASE "
+        "WHEN last_troca_date IS NULL THEN NULL "
+        "WHEN BTRIM(last_troca_date) = '' THEN NULL "
+        "WHEN BTRIM(last_troca_date) ~ '^\\d{4}-\\d{2}-\\d{2}$' "
+        "THEN BTRIM(last_troca_date)::DATE "
+        "ELSE NULL "
+        "END"
     ))
 
     # ── maintenance_logs.date ─────────────────────────────────────────────────
