@@ -151,15 +151,97 @@ def _get_github_actions_env_presence():
 def _github_actions_config_error():
     presence = _get_github_actions_env_presence()
     current_app.logger.error(
-        '[ADMIN] Nenhum token GitHub configurado. envs=%s repo=%s workflow=%s',
+        '[ADMIN] Nenhum token GitHub configurado. envs=%s repo=%s preview_workflow=%s production_workflow=%s',
         presence,
-        os.environ.get('GITHUB_REPO', 'mateuspserra/frontend'),
-        os.environ.get('GITHUB_BUILD_WORKFLOW', 'eas-build.yml'),
+        os.environ.get('GITHUB_REPO', 'mateuspserra/Moto-Tracker-Frontend-APK'),
+        os.environ.get('GITHUB_PREVIEW_WORKFLOW', 'eas-preview.yml'),
+        os.environ.get('GITHUB_PRODUCTION_WORKFLOW', 'eas-production.yml'),
     )
     return jsonify({
         'error': 'Nenhum token GitHub configurado no backend. Configure GITHUB_ACTIONS_TOKEN, GITHUB_TOKEN ou GITHUB_PAT.',
         'checked_envs': presence,
     }), 500
+
+
+def _github_repo():
+    default_repo = 'mateuspserra/Moto-Tracker-Frontend-APK'
+    repo = str(os.environ.get('GITHUB_REPO', default_repo) or '').strip()
+    return repo or default_repo
+
+
+def _release_target(channel):
+    name = str(channel or 'production').strip().lower()
+    if name not in ('preview', 'production'):
+        name = 'production'
+
+    if name == 'preview':
+        workflow = str(
+            os.environ.get('GITHUB_PREVIEW_WORKFLOW', 'eas-preview.yml') or ''
+        ).strip() or 'eas-preview.yml'
+        return {
+            'channel': 'preview',
+            'git_ref': 'preview',
+            'workflow': workflow,
+        }
+
+    workflow = str(
+        os.environ.get('GITHUB_PRODUCTION_WORKFLOW', 'eas-production.yml') or ''
+    ).strip() or 'eas-production.yml'
+    return {
+        'channel': 'production',
+        'git_ref': 'main',
+        'workflow': workflow,
+    }
+
+
+def _workflow_channel_from_name(workflow_name):
+    raw = str(workflow_name or '').strip().lower()
+    if 'preview' in raw:
+        return 'preview'
+    return 'production'
+
+
+def _workflow_action_from_run(run):
+    title = str(run.get('display_title') or '').strip().lower()
+    if 'build' in title:
+        return 'build'
+    if 'update' in title or 'ota' in title:
+        return 'update'
+    return ''
+
+
+def _fetch_workflow_runs(github_repo, github_token, workflows, per_page=5):
+    runs = []
+
+    for workflow in workflows:
+        try:
+            req = urllib.request.Request(
+                f'https://api.github.com/repos/{github_repo}/actions/workflows/{workflow}/runs?per_page={per_page}',
+                headers={
+                    'Authorization': f'Bearer {github_token}',
+                    'Accept': 'application/vnd.github+json',
+                    'X-GitHub-Api-Version': '2022-11-28',
+                }
+            )
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                result = json.loads(resp.read())
+
+            for run in result.get('workflow_runs', []):
+                item = dict(run)
+                item['_workflow'] = workflow
+                runs.append(item)
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                current_app.logger.warning(
+                    '[ADMIN] Workflow nao encontrado no GitHub: repo=%s workflow=%s',
+                    github_repo,
+                    workflow,
+                )
+                continue
+            raise
+
+    runs.sort(key=lambda run: str(run.get('created_at') or ''), reverse=True)
+    return runs
 
 
 _SEMVER_RE = re.compile(r'^\s*(\d+)\.(\d+)\.(\d+)\s*$')
@@ -1179,7 +1261,8 @@ def admin_deploy():
 
     data    = request.get_json() or {}
     message = data.get('message', 'Atualização via painel admin').strip()
-    branch  = data.get('branch', 'production').strip()
+    target  = _release_target(data.get('branch', 'production'))
+    branch  = target['channel']
     version_bump = (data.get('version_bump') or '').strip().lower()
 
     if version_bump not in ('major', 'minor', 'patch', 'none'):
@@ -1209,7 +1292,7 @@ def admin_deploy():
     next_version_suggestion = _bump_semver(deployed_version, 'patch') if version_bump != 'none' else current_version
 
     github_token, github_token_source = _get_github_actions_token()
-    github_repo  = os.environ.get('GITHUB_REPO', 'mateuspserra/frontend')
+    github_repo  = _github_repo()
     if not github_token:
         return _github_actions_config_error()
 
@@ -1218,12 +1301,12 @@ def admin_deploy():
 
     try:
         payload = json.dumps({
-            'ref': 'main',
-            'inputs': {'message': message, 'branch': branch}
+            'ref': target['git_ref'],
+            'inputs': {'action': 'update', 'message': message}
         }).encode()
 
         req = urllib.request.Request(
-            f'https://api.github.com/repos/{github_repo}/actions/workflows/eas-update.yml/dispatches',
+            f'https://api.github.com/repos/{github_repo}/actions/workflows/{target["workflow"]}/dispatches',
             data=payload,
             headers={
                 'Authorization': f'Bearer {github_token}',
@@ -1269,7 +1352,7 @@ def admin_deploy_status():
     if err: return err
 
     github_token, _ = _get_github_actions_token()
-    github_repo  = os.environ.get('GITHUB_REPO', 'mateuspserra/frontend')
+    github_repo  = _github_repo()
     if not github_token:
         return _github_actions_config_error()
 
@@ -1277,28 +1360,38 @@ def admin_deploy_status():
         return jsonify({'error': 'GITHUB_ACTIONS_TOKEN não configurado.'}), 500
 
     try:
-        req = urllib.request.Request(
-            f'https://api.github.com/repos/{github_repo}/actions/workflows/eas-update.yml/runs?per_page=5',
-            headers={
-                'Authorization': f'Bearer {github_token}',
-                'Accept': 'application/vnd.github+json',
-                'X-GitHub-Api-Version': '2022-11-28',
-            }
+        raw_runs = _fetch_workflow_runs(
+            github_repo,
+            github_token,
+            [
+                _release_target('preview')['workflow'],
+                _release_target('production')['workflow'],
+            ],
+            per_page=5,
         )
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            result = json.loads(resp.read())
 
-        runs = [{
-            'id':         r['id'],
-            'status':     r['status'],
-            'conclusion': r['conclusion'],
-            'message':    r['display_title'],
-            'created_at': r['created_at'],
-            'url':        r['html_url'],
-            'branch':     (r.get('inputs') or {}).get('branch', ''),
-        } for r in result.get('workflow_runs', [])]
+        runs = []
+        for item in raw_runs:
+            action = _workflow_action_from_run(item)
+            if action != 'update':
+                continue
 
-        return jsonify({'ok': True, 'runs': runs})
+            branch = _workflow_channel_from_name(item.get('_workflow'))
+            target = _release_target(branch)
+            runs.append({
+                'id':         item['id'],
+                'status':     item['status'],
+                'conclusion': item['conclusion'],
+                'message':    item.get('display_title') or item.get('name') or 'Deploy',
+                'created_at': item['created_at'],
+                'url':        item['html_url'],
+                'branch':     branch,
+                'git_ref':    target['git_ref'],
+                'workflow':   item.get('_workflow'),
+            })
+
+        runs.sort(key=lambda run: str(run.get('created_at') or ''), reverse=True)
+        return jsonify({'ok': True, 'runs': runs[:5]})
     except Exception as e:
         return jsonify({'error': str(e)}), 500
 
@@ -1318,9 +1411,10 @@ def admin_build():
     if profile not in ('preview', 'production'):
         return jsonify({'error': 'Perfil inválido. Use preview ou production.'}), 400
 
+    target = _release_target(profile)
+    profile = target['channel']
     github_token, _ = _get_github_actions_token()
-    github_repo  = os.environ.get('GITHUB_REPO', 'mateuspserra/frontend')
-    build_workflow = os.environ.get('GITHUB_BUILD_WORKFLOW', 'eas-build.yml')
+    github_repo  = _github_repo()
     if not github_token:
         return _github_actions_config_error()
 
@@ -1328,10 +1422,13 @@ def admin_build():
         return jsonify({'error': 'GITHUB_ACTIONS_TOKEN não configurado no backend.'}), 500
 
     try:
-        payload = json.dumps({'ref': 'main', 'inputs': {'profile': profile}}).encode()
+        payload = json.dumps({
+            'ref': target['git_ref'],
+            'inputs': {'action': 'build'},
+        }).encode()
 
         req = urllib.request.Request(
-            f'https://api.github.com/repos/{github_repo}/actions/workflows/{build_workflow}/dispatches',
+            f'https://api.github.com/repos/{github_repo}/actions/workflows/{target["workflow"]}/dispatches',
             data=payload,
             headers={
                 'Authorization': f'Bearer {github_token}',
@@ -1344,8 +1441,21 @@ def admin_build():
         with urllib.request.urlopen(req, timeout=15) as resp:
             status = resp.status
 
-        _log(admin, 'build', detail=f'Build disparado: profile={profile}, workflow={build_workflow}')
-        return jsonify({'ok': True, 'profile': profile, 'github_status': status})
+        _log(
+            admin,
+            'build',
+            detail=(
+                f'Build disparado: profile={profile} '
+                f'git_ref={target["git_ref"]} workflow={target["workflow"]}'
+            ),
+        )
+        return jsonify({
+            'ok': True,
+            'profile': profile,
+            'git_ref': target['git_ref'],
+            'workflow': target['workflow'],
+            'github_status': status,
+        })
 
     except urllib.error.HTTPError as e:
         return jsonify({'error': f'GitHub API erro {e.code}: {e.read().decode()}'}), 500
@@ -1361,8 +1471,7 @@ def admin_build_status():
     if err: return err
 
     github_token, _ = _get_github_actions_token()
-    github_repo  = os.environ.get('GITHUB_REPO', 'mateuspserra/frontend')
-    build_workflow = os.environ.get('GITHUB_BUILD_WORKFLOW', 'eas-build.yml')
+    github_repo  = _github_repo()
     if not github_token:
         return _github_actions_config_error()
 
@@ -1370,19 +1479,24 @@ def admin_build_status():
         return jsonify({'error': 'GITHUB_ACTIONS_TOKEN não configurado no backend.'}), 500
 
     try:
-        req = urllib.request.Request(
-            f'https://api.github.com/repos/{github_repo}/actions/workflows/{build_workflow}/runs?per_page=5',
-            headers={
-                'Authorization': f'Bearer {github_token}',
-                'Accept': 'application/vnd.github+json',
-                'X-GitHub-Api-Version': '2022-11-28',
-            }
+        raw_runs = _fetch_workflow_runs(
+            github_repo,
+            github_token,
+            [
+                _release_target('preview')['workflow'],
+                _release_target('production')['workflow'],
+            ],
+            per_page=5,
         )
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            result = json.loads(resp.read())
 
         builds = []
-        for r in result.get('workflow_runs', []):
+        for r in raw_runs:
+            action = _workflow_action_from_run(r)
+            if action != 'build':
+                continue
+
+            channel = _workflow_channel_from_name(r.get('_workflow'))
+            target = _release_target(channel)
             run_id     = r['id']
             status     = r['status']
             conclusion = r.get('conclusion')
@@ -1428,9 +1542,13 @@ def admin_build_status():
                 'download_url': download_url,
                 'expires_at':   None,
                 'url':          r.get('html_url'),
+                'channel':      channel,
+                'git_ref':      target['git_ref'],
+                'workflow':     r.get('_workflow'),
             })
 
-        return jsonify({'ok': True, 'builds': builds})
+        builds.sort(key=lambda build: str(build.get('created_at') or ''), reverse=True)
+        return jsonify({'ok': True, 'builds': builds[:5]})
     except Exception as e:
         return jsonify({'error': str(e)}), 500
 
