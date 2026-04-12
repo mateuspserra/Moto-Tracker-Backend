@@ -889,6 +889,7 @@ from routes.parts   import parts_bp
 from routes.gastos  import gastos_bp
 from routes.goals   import goals_bp
 from routes.admin   import admin_bp
+from routes.ocr     import ocr_bp
 from routes.maintenance import maintenance_bp
 from routes.support import support_bp
 
@@ -896,6 +897,7 @@ app.register_blueprint(entries_bp,     url_prefix='/api/entries')
 app.register_blueprint(parts_bp,       url_prefix='/api/parts')
 app.register_blueprint(gastos_bp,      url_prefix='/api/gastos')
 app.register_blueprint(goals_bp,       url_prefix='/api/goals')
+app.register_blueprint(ocr_bp,         url_prefix='/api/ocr')
 app.register_blueprint(admin_bp)
 app.register_blueprint(support_bp)
 app.register_blueprint(maintenance_bp, url_prefix='/api/maintenance')
