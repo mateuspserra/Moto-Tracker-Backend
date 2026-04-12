@@ -13,3 +13,6 @@ gunicorn==23.0.0
 sentry-sdk[flask]==2.19.2
 pytest==8.3.4
 pytest-cov==6.0.0
+Pillow==11.2.1
+paddlepaddle==3.3.0
+paddleocr==3.3.2
