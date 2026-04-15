@@ -24,6 +24,13 @@ from datetime import date, timedelta, datetime, timezone
 from flask import Blueprint, jsonify, request, current_app
 from models import db, User, Subscription, Coupon, AppConfig
 from auth import jwt_required, current_user
+from google_play_billing import (
+    GooglePlayBillingError,
+    acknowledge_subscription as acknowledge_google_play_subscription,
+    fetch_subscription_purchase,
+    google_play_package_name,
+    parse_google_play_subscription,
+)
 
 subscription_bp = Blueprint('subscription', __name__)
 
@@ -163,6 +170,47 @@ def _get_subscription_base_datetime(expiry_date):
 def _is_recurring_subscription_id(value) -> bool:
     raw = str(value or '').strip()
     return bool(raw) and not raw.isdigit()
+
+
+def _apply_google_play_subscription_state(sub, parsed):
+    expiry_time = parsed.get('expiry_time')
+    internal_status = parsed.get('internal_status') or 'free'
+
+    sub.billing_provider = 'google_play'
+    sub.billing_product_id = parsed.get('product_id') or sub.billing_product_id
+    sub.billing_purchase_token = (
+        parsed.get('purchase_token') or sub.billing_purchase_token
+    )
+    sub.billing_order_id = parsed.get('order_id') or sub.billing_order_id
+    sub.billing_auto_renewing = bool(parsed.get('auto_renewing'))
+    sub.expiry_date = expiry_time
+
+    if internal_status in ('active', 'cancelled', 'paused', 'expired'):
+        sub.plan = 'pro'
+        sub.status = internal_status
+        if internal_status == 'active':
+            sub.last_payment_date = _utc_now().date()
+    else:
+        sub.plan = 'free'
+        sub.status = 'free'
+        sub.last_payment_date = None
+
+
+def _sync_google_play_subscription(sub, package_name=''):
+    if sub.billing_provider != 'google_play' or not sub.billing_purchase_token:
+        return sub
+
+    payload = fetch_subscription_purchase(
+        sub.billing_purchase_token,
+        package_name=package_name or google_play_package_name(),
+    )
+    parsed = parse_google_play_subscription(
+        payload,
+        fallback_product_id=sub.billing_product_id or '',
+    )
+    parsed['purchase_token'] = sub.billing_purchase_token
+    _apply_google_play_subscription_state(sub, parsed)
+    return sub
 
 
 # ── API: Cartão — cria Preapproval recorrente ─────────────────────────────────
@@ -629,6 +677,16 @@ def subscription_status():
     if err:
         return err
     sub = get_or_create_subscription(user)
+    if sub.billing_provider == 'google_play' and sub.billing_purchase_token:
+        try:
+            _sync_google_play_subscription(sub)
+            db.session.commit()
+        except GooglePlayBillingError as exc:
+            current_app.logger.warning(
+                'Google Play sync falhou para user=%s: %s',
+                user.id,
+                exc,
+            )
     assigned_coupon = _get_user_assigned_coupon(user)
     assigned_coupon_data = None
     if assigned_coupon:
@@ -647,6 +705,98 @@ def subscription_status():
     return jsonify(data)
 
 
+@subscription_bp.route('/api/subscription/google-play/verify', methods=['POST'])
+@jwt_required
+def verify_google_play_subscription():
+    user, err = _require_user()
+    if err:
+        return err
+
+    data = request.get_json(silent=True) or {}
+    purchase_token = str(
+        data.get('purchase_token') or data.get('purchaseToken') or ''
+    ).strip()
+    product_id = str(
+        data.get('product_id') or data.get('productId') or ''
+    ).strip()
+    package_name = str(
+        data.get('package_name') or data.get('packageName') or ''
+    ).strip() or google_play_package_name()
+
+    if not purchase_token:
+        return jsonify({'error': 'Purchase token nao informado.'}), 400
+    if not product_id:
+        return jsonify({'error': 'Produto do Google Play nao informado.'}), 400
+
+    try:
+        payload = fetch_subscription_purchase(
+            purchase_token,
+            package_name=package_name,
+        )
+        parsed = parse_google_play_subscription(
+            payload,
+            fallback_product_id=product_id,
+        )
+        parsed['purchase_token'] = purchase_token
+
+        sub = get_or_create_subscription(user)
+        _apply_google_play_subscription_state(sub, parsed)
+
+        if (
+            parsed.get('acknowledgement_state')
+            != 'ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED'
+        ):
+            acknowledge_google_play_subscription(
+                parsed.get('product_id') or product_id,
+                purchase_token,
+                package_name=package_name,
+            )
+
+        db.session.commit()
+        return jsonify({
+            'ok': True,
+            'subscription': sub.to_dict(),
+            'google_play': {
+                'state': parsed.get('state'),
+                'product_id': parsed.get('product_id'),
+                'auto_renewing': bool(parsed.get('auto_renewing')),
+            },
+        })
+    except GooglePlayBillingError as exc:
+        current_app.logger.error(
+            'Google Play verify falhou para user=%s: %s',
+            user.id,
+            exc,
+        )
+        return jsonify({'error': str(exc)}), exc.status_code
+
+
+@subscription_bp.route('/api/subscription/google-play/sync', methods=['POST'])
+@jwt_required
+def sync_google_play_subscription_route():
+    user, err = _require_user()
+    if err:
+        return err
+
+    sub = get_or_create_subscription(user)
+    if sub.billing_provider != 'google_play' or not sub.billing_purchase_token:
+        return jsonify({
+            'error': 'Sua conta nao possui uma assinatura Google Play vinculada.',
+        }), 400
+
+    try:
+        _sync_google_play_subscription(sub)
+        db.session.commit()
+        return jsonify({'ok': True, 'subscription': sub.to_dict()})
+    except GooglePlayBillingError as exc:
+        current_app.logger.error(
+            'Google Play sync manual falhou para user=%s: %s',
+            user.id,
+            exc,
+        )
+        return jsonify({'error': str(exc)}), exc.status_code
+
+
 # ── API: cancelar assinatura por cartão ──────────────────────────────────────
 
 @subscription_bp.route('/api/subscription/cancel', methods=['POST'])
@@ -658,6 +808,10 @@ def cancel_subscription():
         return err
 
     sub = get_or_create_subscription(user)
+    if sub.billing_provider == 'google_play':
+        return jsonify({
+            'error': 'Assinaturas do Android devem ser gerenciadas pela Google Play.',
+        }), 400
     recurring_id = str(sub.mp_subscription_id or '').strip()
 
     if sub.status == 'cancelled':

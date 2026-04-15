@@ -302,6 +302,41 @@ def _ensure_panel_admin():
     if _IS_WORKER_PROCESS or not ADMIN_PANEL_LOGIN or not ADMIN_PANEL_PASSWORD:
         return
 
+    if request.method == 'DELETE':
+        if user.is_admin:
+            return jsonify({'error': 'A conta de administrador nao pode ser excluida por este fluxo.'}), 403
+
+        body = request.get_json(silent=True) or {}
+        confirmation = str(body.get('confirmation') or '').strip().upper()
+        password = str(body.get('password') or '')
+        requires_password = (user.auth_provider or 'email') == 'email'
+
+        if confirmation != 'EXCLUIR':
+            return jsonify({'error': 'Digite EXCLUIR para confirmar a remocao da conta.'}), 400
+
+        if requires_password and not user.check_password(password):
+            return jsonify({'error': 'Senha atual incorreta.'}), 400
+
+        try:
+            _cancel_recurring_subscription_before_account_deletion(user)
+            deleted_user_id = user.id
+            deleted_email = user.email
+            db.session.delete(user)
+            db.session.commit()
+            app.logger.info(
+                '[ACCOUNT_DELETE] Conta removida com sucesso: user_id=%s email=%s',
+                deleted_user_id,
+                deleted_email,
+            )
+            return jsonify({'ok': True, 'message': 'Conta excluida com sucesso.'})
+        except RuntimeError as exc:
+            db.session.rollback()
+            return jsonify({'error': str(exc)}), 400
+        except Exception as exc:
+            db.session.rollback()
+            app.logger.exception(f'[ACCOUNT_DELETE] Falha ao excluir conta: {exc}')
+            return jsonify({'error': 'Nao foi possivel excluir sua conta agora.'}), 500
+
     from models import Subscription
 
     user = User.query.filter_by(email=ADMIN_PANEL_LOGIN).first()
@@ -386,6 +421,52 @@ def user_response(user):
     }
 
 # ── Auth endpoints ─────────────────────────────────────────────────────────────
+def _cancel_recurring_subscription_before_account_deletion(user):
+    sub = getattr(user, 'subscription', None)
+    recurring_id = str(getattr(sub, 'mp_subscription_id', '') or '').strip()
+    if not recurring_id:
+        return
+
+    try:
+        from routes.subscription import MP_API, _is_recurring_subscription_id, mp_access_token
+    except Exception as exc:
+        app.logger.warning(f'[ACCOUNT_DELETE] Falha ao carregar integracao de assinatura: {exc}')
+        return
+
+    if not _is_recurring_subscription_id(recurring_id):
+        return
+
+    token = mp_access_token()
+    if not token:
+        raise RuntimeError(
+            'Nao foi possivel cancelar sua assinatura recorrente automaticamente. '
+            'Entre em contato com o suporte antes de excluir a conta.'
+        )
+
+    import requests
+
+    response = requests.patch(
+        f'{MP_API}/preapproval/{recurring_id}',
+        headers={
+            'Authorization': f'Bearer {token}',
+            'Content-Type': 'application/json',
+        },
+        json={'status': 'cancelled'},
+        timeout=15,
+    )
+
+    if response.status_code >= 400:
+        app.logger.error(
+            '[ACCOUNT_DELETE] Mercado Pago cancelamento falhou: status=%s body=%s',
+            response.status_code,
+            response.text[:300],
+        )
+        raise RuntimeError(
+            'Nao foi possivel cancelar sua assinatura recorrente automaticamente. '
+            'Entre em contato com o suporte antes de excluir a conta.'
+        )
+
+
 from schemas import LoginSchema, RegisterSchema, ForgotPasswordSchema, ResetPasswordSchema, UpdateNameSchema, UpdatePasswordSchema, GoogleTokenSchema, validate_string
 
 @app.route('/api/health')
@@ -769,7 +850,7 @@ def reset_password():
     return jsonify({'ok': True, 'message': 'Senha redefinida com sucesso!'})
 
 # ── /api/me ────────────────────────────────────────────────────────────────────
-@app.route('/api/me')
+@app.route('/api/me', methods=['GET', 'DELETE'])
 @jwt_required
 def api_me():
     user = current_user()
