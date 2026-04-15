@@ -152,6 +152,11 @@ class Subscription(db.Model):
     expiry_date         = db.Column(db.DateTime, nullable=True, index=True)
     mp_subscription_id  = db.Column(db.String(120), nullable=True)
     mp_payer_email      = db.Column(db.String(120), nullable=True)
+    billing_provider    = db.Column(db.String(40), nullable=True)
+    billing_product_id  = db.Column(db.String(120), nullable=True)
+    billing_purchase_token = db.Column(db.String(255), nullable=True)
+    billing_order_id    = db.Column(db.String(120), nullable=True)
+    billing_auto_renewing = db.Column(db.Boolean, default=False)
     last_payment_date   = db.Column(db.Date, nullable=True)
     created_at          = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
 
@@ -161,6 +166,9 @@ class Subscription(db.Model):
             'status':             self.status,
             'expires_at':         self.expiry_date.isoformat() if self.expiry_date else None,
             'mp_subscription_id': self.mp_subscription_id,
+            'billing_provider':   self.billing_provider,
+            'billing_product_id': self.billing_product_id,
+            'billing_auto_renewing': bool(self.billing_auto_renewing),
         }
 
 class Goal(db.Model):
