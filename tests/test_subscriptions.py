@@ -118,6 +118,9 @@ class SubscriptionsTestCase(unittest.TestCase):
             self.assertEqual(sub_dict['status'], 'trial')
             self.assertIn('expires_at', sub_dict)
             self.assertIsNone(sub_dict['mp_subscription_id'])
+            self.assertIsNone(sub_dict['billing_provider'])
+            self.assertIsNone(sub_dict['billing_product_id'])
+            self.assertFalse(sub_dict['billing_auto_renewing'])
 
 
 if __name__ == '__main__':
