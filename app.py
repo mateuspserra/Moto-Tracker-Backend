@@ -291,41 +291,6 @@ def _ensure_panel_admin():
     if _IS_WORKER_PROCESS or not ADMIN_PANEL_LOGIN or not ADMIN_PANEL_PASSWORD:
         return
 
-    if request.method == 'DELETE':
-        if user.is_admin:
-            return jsonify({'error': 'A conta de administrador nao pode ser excluida por este fluxo.'}), 403
-
-        body = request.get_json(silent=True) or {}
-        confirmation = str(body.get('confirmation') or '').strip().upper()
-        password = str(body.get('password') or '')
-        requires_password = (user.auth_provider or 'email') == 'email'
-
-        if confirmation != 'EXCLUIR':
-            return jsonify({'error': 'Digite EXCLUIR para confirmar a remocao da conta.'}), 400
-
-        if requires_password and not user.check_password(password):
-            return jsonify({'error': 'Senha atual incorreta.'}), 400
-
-        try:
-            _cancel_recurring_subscription_before_account_deletion(user)
-            deleted_user_id = user.id
-            deleted_email = user.email
-            db.session.delete(user)
-            db.session.commit()
-            app.logger.info(
-                '[ACCOUNT_DELETE] Conta removida com sucesso: user_id=%s email=%s',
-                deleted_user_id,
-                deleted_email,
-            )
-            return jsonify({'ok': True, 'message': 'Conta excluida com sucesso.'})
-        except RuntimeError as exc:
-            db.session.rollback()
-            return jsonify({'error': str(exc)}), 400
-        except Exception as exc:
-            db.session.rollback()
-            app.logger.exception(f'[ACCOUNT_DELETE] Falha ao excluir conta: {exc}')
-            return jsonify({'error': 'Nao foi possivel excluir sua conta agora.'}), 500
-
     from models import Subscription
 
     user = User.query.filter_by(email=ADMIN_PANEL_LOGIN).first()
@@ -842,6 +807,7 @@ def reset_password():
 @app.route('/api/me', methods=['GET', 'DELETE'])
 @jwt_required
 def api_me():
+    # Account profile and deletion endpoint.
     user = current_user()
     if not user:
         return jsonify({'error': 'Usuário não encontrado'}), 404
