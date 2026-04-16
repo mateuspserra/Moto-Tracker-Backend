@@ -11,6 +11,10 @@ case "$ROLE" in
     exec celery -A app.celery_app beat --loglevel=info
     ;;
   *)
+    if [ "${RUN_DB_UPGRADE_ON_START:-true}" = "true" ]; then
+      echo "[startup] running flask db upgrade"
+      flask --app app.py db upgrade
+    fi
     exec gunicorn app:app \
       --bind "0.0.0.0:${PORT:-5000}" \
       --workers "${GUNICORN_WORKERS:-2}" \
