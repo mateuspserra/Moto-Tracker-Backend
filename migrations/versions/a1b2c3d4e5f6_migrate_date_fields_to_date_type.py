@@ -67,9 +67,9 @@ def upgrade():
         "ALTER COLUMN last_troca_date TYPE DATE "
         "USING CASE "
         "WHEN last_troca_date IS NULL THEN NULL "
-        "WHEN BTRIM(last_troca_date) = '' THEN NULL "
-        "WHEN BTRIM(last_troca_date) ~ '^\\d{4}-\\d{2}-\\d{2}$' "
-        "THEN BTRIM(last_troca_date)::DATE "
+        "WHEN BTRIM(last_troca_date::TEXT) = '' THEN NULL "
+        "WHEN BTRIM(last_troca_date::TEXT) ~ '^\\d{4}-\\d{2}-\\d{2}$' "
+        "THEN BTRIM(last_troca_date::TEXT)::DATE "
         "ELSE NULL "
         "END"
     ))
