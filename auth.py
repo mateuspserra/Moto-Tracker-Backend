@@ -14,6 +14,7 @@ import jwt as pyjwt
 from flask import g, jsonify, request
 
 _JWT_SECRET_FALLBACK = "dev-only-jwt-not-for-production"
+_TOKEN_VERSION_KEY_PREFIX = "auth_token_version_user_"
 
 
 def _jwt_secret() -> str:
@@ -70,7 +71,60 @@ def _resolve_bypass_admin_id():
     return admin.id if admin else None
 
 
-def make_token(user_id: int, is_admin=None) -> str:
+def _token_version_key(user_id: int) -> str:
+    return f"{_TOKEN_VERSION_KEY_PREFIX}{int(user_id)}"
+
+
+def get_user_token_version(user_id: int) -> int:
+    from models import AppConfig, db
+
+    if not user_id:
+        return 0
+    try:
+        row = db.session.get(AppConfig, _token_version_key(user_id))
+    except Exception:
+        return 0
+    if row is None:
+        return 0
+    try:
+        return max(int(str(row.value or "0").strip() or "0"), 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def revoke_user_tokens(user_id: int) -> int:
+    from models import AppConfig, db
+
+    next_version = get_user_token_version(user_id) + 1
+    key = _token_version_key(user_id)
+    row = db.session.get(AppConfig, key)
+    if row is None:
+        row = AppConfig(key=key, value=str(next_version))
+        db.session.add(row)
+    else:
+        row.value = str(next_version)
+    return next_version
+
+
+def _payload_token_version(payload) -> int:
+    if not isinstance(payload, dict):
+        return 0
+    try:
+        return max(int(payload.get("token_version", 0) or 0), 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _payload_is_revoked(payload) -> bool:
+    if not isinstance(payload, dict):
+        return True
+    user_id = payload.get("user_id")
+    if not user_id:
+        return True
+    return _payload_token_version(payload) != get_user_token_version(int(user_id))
+
+
+def make_token(user_id: int, is_admin=None, *, expires_in=None, extra_claims=None, token_version=None) -> str:
     try:
         expiry_days = int(os.environ.get("JWT_EXPIRY_DAYS", "30"))
     except ValueError:
@@ -86,13 +140,21 @@ def make_token(user_id: int, is_admin=None) -> str:
                 is_admin = bool(user.is_admin)
         except Exception:
             is_admin = None
+    if expires_in is None:
+        expires_in = timedelta(days=expiry_days)
+    if token_version is None:
+        token_version = get_user_token_version(user_id)
+    now = datetime.now(timezone.utc)
     payload = {
         "user_id": user_id,
-        "exp": datetime.now(timezone.utc) + timedelta(days=expiry_days),
-        "iat": datetime.now(timezone.utc),
+        "exp": now + expires_in,
+        "iat": now,
+        "token_version": int(token_version),
     }
     if is_admin is not None:
         payload["is_admin"] = bool(is_admin)
+    if extra_claims:
+        payload.update(extra_claims)
     return pyjwt.encode(payload, _jwt_secret(), algorithm="HS256")
 
 
@@ -101,10 +163,17 @@ def jwt_required(f):
 
     @wraps(f)
     def decorated(*args, **kwargs):
+        g.current_token_payload = None
         if _admin_bypass_auth_enabled() and _admin_bypass_request_allowed():
             admin_id = _resolve_bypass_admin_id()
             if admin_id:
                 g.current_user_id = admin_id
+                g.current_token_payload = {
+                    "user_id": admin_id,
+                    "is_admin": True,
+                    "token_version": get_user_token_version(admin_id),
+                    "auth_bypass": True,
+                }
                 return f(*args, **kwargs)
         auth_header = request.headers.get("Authorization", "")
         if not auth_header.startswith("Bearer "):
@@ -121,7 +190,10 @@ def jwt_required(f):
                     algorithms=["HS256"],
                     options={"verify_iat": False},
                 )
+                if _payload_is_revoked(payload):
+                    return jsonify({"error": "Sessao revogada. Faca login novamente."}), 401
                 g.current_user_id = payload["user_id"]
+                g.current_token_payload = payload
                 return f(*args, **kwargs)
             except pyjwt.ExpiredSignatureError as exc:
                 expired_error = exc
@@ -139,7 +211,10 @@ def jwt_required(f):
                 algorithms=["HS256"],
                 options={"verify_iat": False},
             )
+            if _payload_is_revoked(payload):
+                return jsonify({"error": "Sessao revogada. Faca login novamente."}), 401
             g.current_user_id = payload["user_id"]
+            g.current_token_payload = payload
         except pyjwt.ExpiredSignatureError:
             return jsonify({"error": "Token expirado"}), 401
         except pyjwt.InvalidTokenError:
@@ -158,3 +233,8 @@ def current_user():
     if uid:
         return db.session.get(User, uid)
     return None
+
+
+def current_token_payload():
+    payload = getattr(g, "current_token_payload", None)
+    return payload if isinstance(payload, dict) else {}

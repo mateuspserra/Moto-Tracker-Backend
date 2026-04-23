@@ -81,7 +81,7 @@ Backup automático diário via GitHub Actions:
 | Ambiente | Branch | URL |
 |----------|--------|-----|
 | Development | local | `http://localhost:5000` |
-| Preview / Staging | `develop` | Configure um serviÃ§o Railway dedicado ou use `EXPO_PUBLIC_API_URL_PREVIEW` |
+| Preview / Staging | `develop` | `https://mototracker-api-staging.onrender.com` |
 | Production | `main` | `https://mototrackerandroid.up.railway.app` |
 
 ## 📚 Documentação da API
@@ -200,7 +200,7 @@ EXPIRY_SWEEP_INTERVAL_SECONDS=3600
 
 Nesse modo:
 - emails são enviados de forma síncrona pelo processo web
-- a expiração de assinaturas roda no próprio `/health`, no máximo uma vez por hora
+- a expiração de assinaturas roda via `/api/ops/inline-expiry-sweep`, no máximo uma vez por hora
 - `Redis` continua recomendado para rate limiting, mas a API sobe mesmo se ele falhar
 
 ## Admin do painel

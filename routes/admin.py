@@ -23,7 +23,6 @@ import urllib.request
 from datetime import datetime, timezone, date, timedelta
 from flask import Blueprint, jsonify, request, current_app, Response, stream_with_context
 from models import db, User, Subscription, Entry, Gasto, MaintenanceLog, DeviceTrial, AdminLog, AppConfig, Coupon, EmailCampaign, SupportTicket, TicketMessage
-import jwt as pyjwt
 from sqlalchemy.orm import selectinload
 from sqlalchemy import func
 
@@ -34,7 +33,7 @@ try:
 except ImportError:
     _HAS_WAITLIST = False
 
-from auth import jwt_required, current_user
+from auth import current_user, jwt_required, make_token
 
 admin_bp = Blueprint('admin', __name__)
 
@@ -838,14 +837,12 @@ def admin_impersonate(uid):
     target = db.session.get(User, uid)
     if not target: return jsonify({'error': 'Usuário não encontrado'}), 404
 
-    secret  = os.environ.get('JWT_SECRET_KEY', 'dev-only-jwt-not-for-production')
-    payload = {
-        'user_id':          target.id,
-        'impersonated_by':  admin.id,
-        'exp': datetime.now(timezone.utc) + timedelta(minutes=15),
-        'iat': datetime.now(timezone.utc),
-    }
-    token = pyjwt.encode(payload, secret, algorithm='HS256')
+    token = make_token(
+        target.id,
+        is_admin=target.is_admin,
+        expires_in=timedelta(minutes=15),
+        extra_claims={'impersonated_by': admin.id},
+    )
     _log(admin, 'impersonate', target_id=uid, detail=f'Impersonou {target.email}')
     return jsonify({
         'ok': True, 'token': token, 'expires_in': '15 minutos',
@@ -1030,9 +1027,9 @@ def admin_push_test():
 
     user = User.query.filter_by(email=email).first()
     if not user:
-        return jsonify({'error': f'Usuário {email} não encontrado'}), 404
+        return jsonify({'error': 'Usuário não encontrado'}), 404
     if not user.push_token:
-        return jsonify({'error': f'Usuário {email} não tem push_token salvo'}), 400
+        return jsonify({'error': 'Usuário sem push token salvo'}), 400
 
     message = [{
         'to': user.push_token,

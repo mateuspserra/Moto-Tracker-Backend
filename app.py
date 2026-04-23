@@ -149,7 +149,7 @@ ADMIN_PANEL_NAME = (os.environ.get('ADMIN_PANEL_NAME') or 'Painel Admin').strip(
 TRIAL_DAYS  = int(os.environ.get('TRIAL_DAYS', '7'))
 
 # ── JWT helpers (centralizados em auth.py) ───────────────────────────────────
-from auth import jwt_required, current_user, make_token  # noqa: E402
+from auth import current_token_payload, current_user, jwt_required, make_token, revoke_user_tokens  # noqa: E402
 import jwt as pyjwt
 from datetime import datetime, timedelta, timezone
 from functools import wraps
@@ -450,14 +450,82 @@ def _delete_account_related_rows(user):
     )
 
 
+def _reject_impersonated_session(action_label: str):
+    payload = current_token_payload()
+    if payload.get('impersonated_by'):
+        return jsonify({'error': f'Sessoes de impersonacao nao podem {action_label}.'}), 403
+    return None
+
+
 from schemas import LoginSchema, RegisterSchema, ForgotPasswordSchema, ResetPasswordSchema, UpdateNameSchema, UpdatePasswordSchema, GoogleTokenSchema, validate_string
+
+
+def _health_payload():
+    return {
+        'ok': True,
+        'status': 'ok',
+        'ts': datetime.now(timezone.utc).isoformat(),
+    }
+
+
+def _readiness_status():
+    checks = {
+        'db': 'ok',
+        'redis': 'ok',
+    }
+    http_status = 200
+    status = 'ok'
+
+    try:
+        db.session.execute(text('SELECT 1'))
+    except Exception as exc:
+        checks['db'] = 'error'
+        checks['redis'] = 'unknown'
+        status = 'error'
+        http_status = 503
+        app.logger.warning('[readiness] banco indisponivel: %s', exc)
+
+    if http_status == 200:
+        try:
+            _get_redis().ping()
+        except Exception as exc:
+            checks['redis'] = 'degraded'
+            status = 'degraded'
+            app.logger.warning('[readiness] redis indisponivel: %s', exc)
+
+    return {
+        'ok': http_status == 200,
+        'status': status,
+        'checks': checks,
+        'ts': datetime.now(timezone.utc).isoformat(),
+    }, http_status
+
 
 @app.route('/api/health')
 def health():
-    _run_inline_expiry_sweep_if_due()
-    return jsonify({'ok': True, 'ts': datetime.now(timezone.utc).isoformat()})
+    return jsonify(_health_payload())
+
 
 app.add_url_rule('/health', endpoint='health_alias', view_func=health)
+
+
+@app.route('/api/readiness')
+def readiness():
+    payload, status_code = _readiness_status()
+    return jsonify(payload), status_code
+
+
+app.add_url_rule('/readiness', endpoint='readiness_alias', view_func=readiness)
+
+
+@app.route('/api/ops/inline-expiry-sweep')
+def ops_inline_expiry_sweep():
+    _run_inline_expiry_sweep_if_due()
+    return jsonify({
+        'ok': True,
+        'enabled': bool(_INLINE_EXPIRY_SWEEP and not _IS_WORKER_PROCESS),
+        'ts': datetime.now(timezone.utc).isoformat(),
+    })
 
 @app.route('/api/auth/login', methods=['POST'])
 def login():
@@ -841,6 +909,9 @@ def api_me():
         return jsonify({'error': 'Usuario nao encontrado'}), 404
 
     if request.method == 'DELETE':
+        impersonation_error = _reject_impersonated_session('excluir contas')
+        if impersonation_error:
+            return impersonation_error
         payload = request.get_json(silent=True) or {}
         confirmation = str(payload.get('confirmation') or '').strip().upper()
         if confirmation != 'EXCLUIR':
@@ -933,6 +1004,9 @@ def update_password():
     user = current_user()
     if not user:
         return jsonify({'error': 'Usuário não encontrado'}), 404
+    impersonation_error = _reject_impersonated_session('alterar senhas')
+    if impersonation_error:
+        return impersonation_error
     data = request.get_json() or {}
     old_password = data.get('old_password', '')
     new_password = data.get('new_password', '')
@@ -941,8 +1015,12 @@ def update_password():
     if len(new_password) < 8:
         return jsonify({'error': 'Nova senha deve ter ao menos 8 caracteres'}), 400
     user.set_password(new_password)
+    next_token_version = revoke_user_tokens(user.id)
     db.session.commit()
-    return jsonify({'ok': True})
+    return jsonify({
+        'ok': True,
+        'token': make_token(user.id, is_admin=user.is_admin, token_version=next_token_version),
+    })
 
 # ── /api/me/push-token ─────────────────────────────────────────────────────────
 @app.route('/api/me/push-token', methods=['POST'])
@@ -966,6 +1044,18 @@ def update_push_token():
 
 
 
+# ── /api/auth/logout ──────────────────────────────────────────────────────────
+@app.route('/api/auth/logout', methods=['POST'])
+@jwt_required
+def logout():
+    user = current_user()
+    if not user:
+        return jsonify({'error': 'Usuário não encontrado'}), 404
+    revoke_user_tokens(user.id)
+    db.session.commit()
+    return jsonify({'ok': True})
+
+
 # ── /api/auth/refresh ──────────────────────────────────────────────────────────
 @app.route('/api/auth/refresh', methods=['POST'])
 @jwt_required
@@ -974,6 +1064,9 @@ def refresh_token():
     user = current_user()
     if not user:
         return jsonify({'error': 'Usuário não encontrado'}), 404
+    payload = current_token_payload()
+    if payload.get('impersonated_by'):
+        return jsonify({'error': 'Tokens de impersonação não podem ser renovados.'}), 403
     return jsonify({'token': make_token(user.id, is_admin=user.is_admin)})
 
 # ── Blueprints ─────────────────────────────────────────────────────────────────

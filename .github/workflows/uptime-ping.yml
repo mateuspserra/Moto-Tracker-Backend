@@ -2,7 +2,6 @@ name: Keep Backend Alive
 
 on:
   schedule:
-    # Ping a cada 10 minutos (evita hibernação do Render)
     - cron: '*/10 * * * *'
   workflow_dispatch:
 
@@ -12,20 +11,30 @@ jobs:
     steps:
       - name: Ping Backend Health
         run: |
-          response=$(curl -s -o /dev/null -w "%{http_code}" https://mototracker-api.onrender.com/health)
+          response=$(curl -s -o /dev/null -w "%{http_code}" https://mototrackerandroid.up.railway.app/health)
           if [ "$response" = "200" ]; then
-            echo "✅ Backend está online (HTTP $response)"
+            echo "Backend online (HTTP $response)"
           else
-            echo "⚠️ Backend retornou HTTP $response"
+            echo "Backend retornou HTTP $response"
             exit 1
           fi
 
-      - name: Ping API Health
+      - name: Ping API Readiness
         run: |
-          response=$(curl -s -o /dev/null -w "%{http_code}" https://mototracker-api.onrender.com/api/health)
+          response=$(curl -s -o /dev/null -w "%{http_code}" https://mototrackerandroid.up.railway.app/api/readiness)
           if [ "$response" = "200" ]; then
-            echo "✅ API está online (HTTP $response)"
+            echo "API pronta (HTTP $response)"
           else
-            echo "⚠️ API retornou HTTP $response"
+            echo "API retornou HTTP $response"
+            exit 1
+          fi
+
+      - name: Trigger Inline Expiry Sweep
+        run: |
+          response=$(curl -s -o /dev/null -w "%{http_code}" https://mototrackerandroid.up.railway.app/api/ops/inline-expiry-sweep)
+          if [ "$response" = "200" ]; then
+            echo "Sweep inline verificado (HTTP $response)"
+          else
+            echo "Sweep inline retornou HTTP $response"
             exit 1
           fi

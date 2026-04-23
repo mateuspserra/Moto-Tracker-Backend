@@ -28,9 +28,16 @@ class WebOnlyModeTestCase(unittest.TestCase):
         self.assertTrue(task.called)
         self.assertEqual(result["args"], ("abc",))
 
-    def test_health_triggers_inline_expiry_hook(self):
+    def test_health_no_longer_triggers_inline_expiry_hook(self):
         with patch("app._run_inline_expiry_sweep_if_due") as inline_sweep:
             response = self.client.get("/health")
+
+        self.assertEqual(response.status_code, 200)
+        inline_sweep.assert_not_called()
+
+    def test_ops_inline_expiry_endpoint_triggers_inline_sweep(self):
+        with patch("app._run_inline_expiry_sweep_if_due") as inline_sweep:
+            response = self.client.get("/api/ops/inline-expiry-sweep")
 
         self.assertEqual(response.status_code, 200)
         inline_sweep.assert_called_once()

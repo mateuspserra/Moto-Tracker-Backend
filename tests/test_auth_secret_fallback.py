@@ -165,6 +165,105 @@ class JwtSecretFallbackTestCase(unittest.TestCase):
         self.assertEqual(response.status_code, 429)
         self.assertIn('Muitas tentativas', response.get_json()['error'])
 
+    def test_logout_revokes_current_token(self):
+        token = make_token(self.user_id, is_admin=False)
+
+        logout_response = self.client.post(
+            '/api/auth/logout',
+            headers={'Authorization': f'Bearer {token}'},
+        )
+        self.assertEqual(logout_response.status_code, 200)
+        self.assertTrue(logout_response.get_json()['ok'])
+
+        revoked_response = self.client.get(
+            '/api/me',
+            headers={'Authorization': f'Bearer {token}'},
+        )
+        self.assertEqual(revoked_response.status_code, 401)
+        self.assertIn('revogada', revoked_response.get_json()['error'])
+
+        with app.app_context():
+            next_token = make_token(self.user_id, is_admin=False)
+
+        restored_response = self.client.get(
+            '/api/me',
+            headers={'Authorization': f'Bearer {next_token}'},
+        )
+        self.assertEqual(restored_response.status_code, 200)
+
+    def test_password_change_rotates_token_and_invalidates_previous_session(self):
+        token = make_token(self.user_id, is_admin=False)
+
+        response = self.client.put(
+            '/api/me/password',
+            headers={'Authorization': f'Bearer {token}'},
+            json={
+                'old_password': 'senha123456',
+                'new_password': 'novaSenha123',
+            },
+        )
+        self.assertEqual(response.status_code, 200)
+        payload = response.get_json()
+        self.assertTrue(payload['ok'])
+        self.assertTrue(payload.get('token'))
+
+        old_session_response = self.client.get(
+            '/api/me',
+            headers={'Authorization': f'Bearer {token}'},
+        )
+        self.assertEqual(old_session_response.status_code, 401)
+
+        new_session_response = self.client.get(
+            '/api/me',
+            headers={'Authorization': f'Bearer {payload["token"]}'},
+        )
+        self.assertEqual(new_session_response.status_code, 200)
+
+        login_response = self.client.post(
+            '/api/auth/login',
+            json={
+                'email': 'fallback@example.com',
+                'password': 'novaSenha123',
+            },
+        )
+        self.assertEqual(login_response.status_code, 200)
+
+    def test_impersonation_token_cannot_refresh(self):
+        admin_token = make_token(self.admin_user_id, is_admin=True)
+        impersonate_response = self.client.post(
+            f'/api/admin/users/{self.user_id}/impersonate',
+            headers={'Authorization': f'Bearer {admin_token}'},
+        )
+        self.assertEqual(impersonate_response.status_code, 200)
+        impersonation_token = impersonate_response.get_json()['token']
+
+        refresh_response = self.client.post(
+            '/api/auth/refresh',
+            headers={'Authorization': f'Bearer {impersonation_token}'},
+        )
+        self.assertEqual(refresh_response.status_code, 403)
+        self.assertIn('impersona', refresh_response.get_json()['error'].lower())
+
+    def test_impersonation_token_cannot_change_password(self):
+        admin_token = make_token(self.admin_user_id, is_admin=True)
+        impersonate_response = self.client.post(
+            f'/api/admin/users/{self.user_id}/impersonate',
+            headers={'Authorization': f'Bearer {admin_token}'},
+        )
+        self.assertEqual(impersonate_response.status_code, 200)
+        impersonation_token = impersonate_response.get_json()['token']
+
+        response = self.client.put(
+            '/api/me/password',
+            headers={'Authorization': f'Bearer {impersonation_token}'},
+            json={
+                'old_password': 'senha123456',
+                'new_password': 'outraSenha123',
+            },
+        )
+        self.assertEqual(response.status_code, 403)
+        self.assertIn('impersona', response.get_json()['error'].lower())
+
 
 if __name__ == '__main__':
     unittest.main()
