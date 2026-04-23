@@ -23,6 +23,33 @@ def _to_date_str(val) -> str:
     except AttributeError:
         return str(val)
 
+
+def _mask_email(value: str) -> str:
+    raw = str(value or '').strip()
+    if not raw:
+        return ''
+    local, sep, domain = raw.partition('@')
+    if not sep:
+        return raw[:2] + '***' if len(raw) > 2 else raw[:1] + '***'
+    visible_local = local[:2] if len(local) > 2 else local[:1]
+    return f'{visible_local}***@{domain}'
+
+
+def _mask_ip(value: str) -> str:
+    raw = str(value or '').strip()
+    if not raw:
+        return ''
+    if '.' in raw and ':' not in raw:
+        parts = raw.split('.')
+        if len(parts) == 4 and all(part.isdigit() for part in parts):
+            return f'{parts[0]}.{parts[1]}.x.x'
+    if ':' in raw:
+        parts = [part for part in raw.split(':') if part]
+        if parts:
+            return ':'.join(parts[:2]) + ':*'
+    return 'masked'
+
+
 db = SQLAlchemy()
 
 
@@ -246,7 +273,7 @@ class AdminLog(db.Model):
             'action':     self.action,
             'target_id':  self.target_id,
             'detail':     self.detail,
-            'ip':         self.ip,
+            'ip':         _mask_ip(self.ip),
             'created_at': self.created_at.isoformat() if self.created_at else None,
         }
 
@@ -280,7 +307,7 @@ class Waitlist(db.Model):
             'name':       self.name,
             'email':      self.email,
             'platform':   self.platform,
-            'ip':         self.ip,
+            'ip':         _mask_ip(self.ip),
             'created_at': self.created_at.isoformat() if self.created_at else None,
         }
 

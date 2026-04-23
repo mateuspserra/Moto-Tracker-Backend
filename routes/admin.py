@@ -56,14 +56,50 @@ def _get_ip():
     return request.remote_addr or 'unknown'
 
 
+def _mask_email(value):
+    raw = str(value or '').strip()
+    if not raw:
+        return ''
+    local, sep, domain = raw.partition('@')
+    if not sep:
+        return raw[:2] + '***' if len(raw) > 2 else raw[:1] + '***'
+    visible_local = local[:2] if len(local) > 2 else local[:1]
+    return f'{visible_local}***@{domain}'
+
+
+def _mask_ip(value):
+    raw = str(value or '').strip()
+    if not raw:
+        return ''
+    if '.' in raw and ':' not in raw:
+        parts = raw.split('.')
+        if len(parts) == 4 and all(part.isdigit() for part in parts):
+            return f'{parts[0]}.{parts[1]}.x.x'
+    if ':' in raw:
+        parts = [part for part in raw.split(':') if part]
+        if parts:
+            return ':'.join(parts[:2]) + ':*'
+    return 'masked'
+
+
+def _mask_emails_in_text(value):
+    raw = str(value or '')
+    return re.sub(
+        r'([A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,})',
+        lambda match: _mask_email(match.group(1)),
+        raw,
+        flags=re.IGNORECASE,
+    )
+
+
 def _log(admin, action, target_id=None, detail=''):
     try:
         entry = AdminLog(
             admin_id  = admin.id,
             action    = action,
             target_id = target_id,
-            detail    = detail,
-            ip        = _get_ip(),
+            detail    = _mask_emails_in_text(detail),
+            ip        = _mask_ip(_get_ip()),
         )
         db.session.add(entry)
         db.session.commit()
@@ -605,7 +641,7 @@ def admin_user_detail(uid):
             'status':   sub.status   if sub else 'free',
             'expires_at': sub.expiry_date.isoformat() if sub and sub.expiry_date else None,
             'mp_id':    sub.mp_subscription_id if sub else None,
-            'mp_email': sub.mp_payer_email     if sub else None,
+            'mp_email': _mask_email(sub.mp_payer_email) if sub else None,
         },
         'stats': {
             'entries': Entry.query.filter_by(user_id=uid).count(),
@@ -1217,8 +1253,9 @@ def admin_get_logs():
     result = []
     for log in logs:
         d = log.to_dict()
+        d['detail'] = _mask_emails_in_text(d.get('detail'))
         d['admin_email']  = user_lookup.get(log.admin_id, '?')
-        d['target_email'] = user_lookup.get(log.target_id) if log.target_id else None
+        d['target_email'] = _mask_email(user_lookup.get(log.target_id)) if log.target_id else None
         result.append(d)
 
     return jsonify({'logs': result, 'total': total, 'page': page,
@@ -1265,10 +1302,10 @@ def admin_export_logs_csv():
                 log.id,
                 get_email(log.admin_id),
                 log.action,
-                get_email(log.target_id) if log.target_id else '',
+                _mask_email(get_email(log.target_id)) if log.target_id else '',
                 log.target_id or '',
-                log.detail or '',
-                log.ip or '',
+                _mask_emails_in_text(log.detail),
+                _mask_ip(log.ip),
                 log.created_at.strftime('%d/%m/%Y %H:%M:%S') if log.created_at else ''
             ])
             yield output.getvalue(); output.truncate(0); output.seek(0)
@@ -1652,7 +1689,7 @@ def admin_export_users_csv():
                 u.created_at.strftime('%d/%m/%Y')    if u.created_at else '',
                 'Sim' if u.push_token else 'Nao',
                 sub.mp_subscription_id or '' if sub else '',
-                sub.mp_payer_email     or '' if sub else '',
+                _mask_email(sub.mp_payer_email) if sub else '',
             ])
             yield output.getvalue(); output.truncate(0); output.seek(0)
 
@@ -1773,7 +1810,12 @@ def admin_waitlist_invite(wid):
              }), 500
     except Exception as e:
         import traceback
-        current_app.logger.error(f"Erro ao disparar convite waitlist para {entry.email}: {e}\n{traceback.format_exc()}")
+        current_app.logger.error(
+            "Erro ao disparar convite waitlist para %s: %s\n%s",
+            _mask_email(entry.email),
+            e,
+            traceback.format_exc(),
+        )
         return jsonify({'error': f'Falha ao enfileirar o envio do e-mail: {str(e)}'}), 500
 
     _log(admin, 'invite', target_id=wid, detail=f'Convite enviado para: {entry.email}')

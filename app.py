@@ -11,14 +11,12 @@ from celery import Celery, Task
 from sqlalchemy import text
 from threading import Lock
 
-# Inicializar Sentry para monitoramento de erros
-# TEMPORARIAMENTE DESABILITADO - causando exit code 3
+# Inicializar Sentry para monitoramento de erros de forma fail-safe.
 _SENTRY_AVAILABLE = False
-# try:
-#     from sentry_config import init_sentry
-#     _SENTRY_AVAILABLE = True
-# except ImportError:
-#     _SENTRY_AVAILABLE = False
+try:
+    from sentry_config import init_sentry
+except Exception:
+    init_sentry = None
 
 def celery_init_app(app: Flask) -> Celery:
     class FlaskTask(Task):
@@ -35,8 +33,12 @@ def celery_init_app(app: Flask) -> Celery:
 app = Flask(__name__)
 
 # Inicializar Sentry
-if _SENTRY_AVAILABLE:
-    init_sentry(app)
+if init_sentry:
+    try:
+        init_sentry(app)
+        _SENTRY_AVAILABLE = bool(os.environ.get('SENTRY_DSN', '').strip())
+    except Exception as exc:
+        app.logger.exception('[SENTRY] Falha ao inicializar: %s', exc)
 
 _PROCESS_ROLE = (os.environ.get('APP_PROCESS_ROLE') or 'web').strip().lower()
 _IS_WORKER_PROCESS = _PROCESS_ROLE == 'worker'
@@ -59,7 +61,7 @@ if not _SECRET_KEY or _SECRET_KEY == 'troque-esta-chave-em-producao':
             "ERRO CRÍTICO: SECRET_KEY não definida ou usando valor padrão inseguro. "
             "Defina a variável de ambiente SECRET_KEY no ambiente de deploy antes de publicar."
         )
-    _SECRET_KEY = 'dev-only-secret-not-for-production'
+    _SECRET_KEY = 'dev-only-secret-not-for-production-32b'
 
 if not _JWT_SECRET or _JWT_SECRET == 'jwt-troque-em-producao':
     if _IS_PRODUCTION and not _IS_WORKER_PROCESS:
@@ -67,7 +69,7 @@ if not _JWT_SECRET or _JWT_SECRET == 'jwt-troque-em-producao':
             "ERRO CRÍTICO: JWT_SECRET_KEY não definida ou usando valor padrão inseguro. "
             "Defina a variável de ambiente JWT_SECRET_KEY no ambiente de deploy antes de publicar."
         )
-    _JWT_SECRET = 'dev-only-jwt-not-for-production'
+    _JWT_SECRET = 'dev-only-jwt-not-for-production-32b'
 
 app.secret_key = _SECRET_KEY
 

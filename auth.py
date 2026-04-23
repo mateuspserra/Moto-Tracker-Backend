@@ -13,7 +13,7 @@ from functools import wraps
 import jwt as pyjwt
 from flask import g, jsonify, request
 
-_JWT_SECRET_FALLBACK = "dev-only-jwt-not-for-production"
+_JWT_SECRET_FALLBACK = "dev-only-jwt-not-for-production-32b"
 _TOKEN_VERSION_KEY_PREFIX = "auth_token_version_user_"
 
 

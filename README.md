@@ -9,7 +9,7 @@ API REST para o aplicativo MotoTracker - controle de corridas e manutenções pa
 - **Cache/Queue:** Redis + Celery
 - **Auth:** JWT
 - **Deploy:** Railway
-- **Monitoring:** Sentry
+- **Monitoring:** logs da aplicacao; a integracao com Sentry existe no repositorio, mas o backend esta com ela desativada no estado atual
 - **Tests:** pytest
 
 ## 📋 Pré-requisitos
@@ -60,13 +60,12 @@ pytest tests/test_auth.py -v
 
 ## 📊 Monitoramento
 
-### Sentry (Error Tracking)
-1. Criar conta em https://sentry.io
-2. Criar projeto Python/Flask
-3. Adicionar `SENTRY_DSN` no `.env`
+### Sentry
+- O backend inicializa o Sentry de forma fail-safe quando `SENTRY_DSN` estiver configurado.
+- Sem `SENTRY_DSN`, o monitoramento permanece desabilitado por configuracao.
 
 ### Uptime Monitor
-- GitHub Actions ping automático a cada 10 minutos
+- GitHub Actions ping automatico a cada 10 minutos em `health`, `readiness` e sweep operacional dedicado
 - Alternativa: UptimeRobot ou Cron-job.org
 
 ## 💾 Backup
@@ -136,8 +135,8 @@ Cria nova entrada.
 - JWT com expiração de 30 dias
 - Rate limiting via Redis (sliding window)
 - CORS configurado para origens específicas
-- Senhas hasheadas com bcrypt
-- Filtro de dados sensíveis no Sentry
+- Senhas hasheadas via `werkzeug.security.generate_password_hash`
+- Revogacao server-side por usuario com rotacao de token em logout e troca de senha
 
 ## 🚀 Deploy
 
@@ -175,9 +174,8 @@ GITHUB_REPO=mateuspserra/frontend
 
 ## 📈 Métricas
 
-- Cobertura de testes: ~30%
-- Uptime: 99.9% (com ping automático)
-- Response time: <200ms (média)
+- Cobertura de testes automatizados: varia por modulo; valide com `pytest --cov` antes de usar qualquer numero como referencia
+- Nao ha SLO/SLA formalizado nem medicao versionada de uptime ou latencia neste repositorio
 
 ## 🤝 Contribuindo
 
@@ -208,8 +206,8 @@ Nesse modo:
 Para manter um login fixo do painel admin em ambiente novo, configure:
 
 ```env
-ADMIN_PANEL_LOGIN=mateus@painel.com
-ADMIN_PANEL_PASSWORD=Mateus2110@
+ADMIN_PANEL_LOGIN=admin@example.com
+ADMIN_PANEL_PASSWORD=troque-esta-senha-em-producao
 ADMIN_PANEL_NAME=Painel Admin
 ```
 

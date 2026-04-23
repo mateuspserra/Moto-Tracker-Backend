@@ -5,7 +5,7 @@ import tempfile
 import unicodedata
 from threading import Lock
 
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, current_app, jsonify, request
 
 from auth import jwt_required
 
@@ -14,6 +14,8 @@ ocr_bp = Blueprint('ocr', __name__)
 _PADDLE_READER = None
 _PADDLE_READER_LOCK = Lock()
 _MAX_UPLOAD_BYTES = int(os.environ.get('PADDLE_OCR_MAX_UPLOAD_BYTES', str(8 * 1024 * 1024)))
+_GENERIC_OCR_UNAVAILABLE_ERROR = 'Servico de OCR indisponivel no momento.'
+_GENERIC_OCR_INTERNAL_ERROR = 'Falha interna ao processar OCR.'
 
 
 def _normalize_mode(raw_value) -> str:
@@ -21,6 +23,35 @@ def _normalize_mode(raw_value) -> str:
     if value in {'odometer', 'odo', 'odometro', 'hodometro'}:
         return 'odometer'
     return 'trip'
+
+
+def _detect_image_signature(image_bytes: bytes) -> str | None:
+    if image_bytes.startswith(b'\x89PNG\r\n\x1a\n'):
+        return 'png'
+    if image_bytes.startswith(b'\xff\xd8\xff'):
+        return 'jpeg'
+    if image_bytes[:4] == b'RIFF' and image_bytes[8:12] == b'WEBP':
+        return 'webp'
+    if image_bytes.startswith((b'GIF87a', b'GIF89a')):
+        return 'gif'
+    if image_bytes.startswith(b'BM'):
+        return 'bmp'
+    if len(image_bytes) >= 12 and image_bytes[4:8] == b'ftyp':
+        brand = image_bytes[8:12]
+        if brand in {b'heic', b'heix', b'hevc', b'hevx', b'mif1', b'msf1'}:
+            return 'heic'
+    return None
+
+
+def _is_supported_image_upload(upload, image_bytes: bytes) -> tuple[bool, str | None]:
+    mimetype = str(getattr(upload, 'mimetype', '') or '').split(';', 1)[0].strip().lower()
+    if mimetype and not mimetype.startswith('image/'):
+        return False, 'Tipo de arquivo nao suportado. Envie uma imagem valida.'
+
+    if not _detect_image_signature(image_bytes):
+        return False, 'Arquivo de imagem invalido.'
+
+    return True, None
 
 
 def _fold_text(text: str) -> str:
@@ -353,9 +384,9 @@ def read_km_from_image_bytes(image_bytes: bytes, mode: str):
 
     reader = _get_paddle_reader()
     best_candidate = None
-    best_texts = []
-    raw_lines = []
-    temp_paths = []
+    best_texts: list[str] = []
+    raw_lines: list[dict] = []
+    temp_paths: list[str] = []
 
     try:
         for variant in _build_image_variants(image_bytes, mode):
@@ -407,14 +438,21 @@ def read_km():
     if len(image_bytes) > _MAX_UPLOAD_BYTES:
         return jsonify({'error': 'A foto excede o limite permitido.'}), 413
 
+    is_supported, image_error = _is_supported_image_upload(image, image_bytes)
+    if not is_supported:
+        return jsonify({'error': image_error}), 400
+
     try:
         result = read_km_from_image_bytes(image_bytes, mode)
-    except ImportError:
-        return jsonify({'error': 'PaddleOCR nao esta instalado no servidor.'}), 503
+    except ImportError as exc:
+        current_app.logger.warning('OCR indisponivel por dependencia ausente: %s', exc)
+        return jsonify({'error': _GENERIC_OCR_UNAVAILABLE_ERROR}), 503
     except RuntimeError as exc:
-        return jsonify({'error': str(exc)}), 503
-    except Exception as exc:
-        return jsonify({'error': f'Falha ao processar OCR: {exc}'}), 500
+        current_app.logger.warning('OCR indisponivel por configuracao/servico: %s', exc)
+        return jsonify({'error': _GENERIC_OCR_UNAVAILABLE_ERROR}), 503
+    except Exception:
+        current_app.logger.exception('Falha interna ao processar OCR')
+        return jsonify({'error': _GENERIC_OCR_INTERNAL_ERROR}), 500
 
     return jsonify({
         'found': result['found'],

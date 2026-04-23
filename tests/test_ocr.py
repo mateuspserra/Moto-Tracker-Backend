@@ -116,7 +116,54 @@ class OcrKmRouteTestCase(unittest.TestCase):
             )
 
         self.assertEqual(response.status_code, 503)
-        self.assertIn('PaddleOCR', response.get_json()['error'])
+        self.assertEqual(response.get_json()['error'], 'Servico de OCR indisponivel no momento.')
+
+    def test_route_hides_runtime_error_details(self):
+        with patch('routes.ocr.read_km_from_image_bytes', side_effect=RuntimeError('redis://secret-host/internal')):
+            response = self.client.post(
+                '/api/ocr/km',
+                data={
+                    'mode': 'trip',
+                    'photo': (io.BytesIO(PNG_BYTES), 'trip.png'),
+                },
+                content_type='multipart/form-data',
+                headers=self._auth_headers(),
+            )
+
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.get_json()['error'], 'Servico de OCR indisponivel no momento.')
+        self.assertNotIn('redis://', response.get_json()['error'])
+
+    def test_route_rejects_non_image_mimetype(self):
+        response = self.client.post(
+            '/api/ocr/km',
+            data={
+                'mode': 'trip',
+                'photo': (io.BytesIO(b'not-an-image'), 'payload.txt', 'text/plain'),
+            },
+            content_type='multipart/form-data',
+            headers=self._auth_headers(),
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(
+            response.get_json()['error'],
+            'Tipo de arquivo nao suportado. Envie uma imagem valida.',
+        )
+
+    def test_route_rejects_invalid_image_payload(self):
+        response = self.client.post(
+            '/api/ocr/km',
+            data={
+                'mode': 'trip',
+                'photo': (io.BytesIO(b'not-an-image'), 'trip.png', 'image/png'),
+            },
+            content_type='multipart/form-data',
+            headers=self._auth_headers(),
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.get_json()['error'], 'Arquivo de imagem invalido.')
 
 
 if __name__ == '__main__':

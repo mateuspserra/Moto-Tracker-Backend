@@ -8,6 +8,36 @@ on:
   workflow_dispatch:
 
 jobs:
+  quality:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Install quality tooling
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-ci.txt
+
+      - name: Ruff
+        run: |
+          python -m ruff check auth.py routes/ocr.py tests/test_auth_secret_fallback.py tests/test_health.py tests/test_web_only_mode.py tests/test_ocr.py
+
+      - name: Mypy
+        run: |
+          python -m mypy --config-file mypy.ini
+
+      - name: Dependency audit
+        run: |
+          python -m pip_audit -r requirements.txt
+
   test:
     runs-on: ubuntu-latest
     
@@ -25,7 +55,6 @@ jobs:
         run: |
           pip install --upgrade pip
           pip install -r requirements.txt
-          pip install pytest pytest-cov
 
       - name: Run tests
         env:

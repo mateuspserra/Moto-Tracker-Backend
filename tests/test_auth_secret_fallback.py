@@ -35,7 +35,7 @@ class JwtSecretFallbackTestCase(unittest.TestCase):
         with patch.dict(
             os.environ,
             {
-                'JWT_SECRET_KEY': 'previous-secret',
+                'JWT_SECRET_KEY': 'previous-secret-key-at-least-32b',
                 'JWT_SECRET_KEY_PREVIOUS': '',
                 'JWT_SECRET_KEY_FALLBACKS': '',
             },
@@ -47,7 +47,7 @@ class JwtSecretFallbackTestCase(unittest.TestCase):
         with patch.dict(
             os.environ,
             {
-                'JWT_SECRET_KEY': 'current-secret',
+                'JWT_SECRET_KEY': 'current-secret-key-at-least-32bx',
                 'JWT_SECRET_KEY_PREVIOUS': '',
                 'JWT_SECRET_KEY_FALLBACKS': '',
             },
@@ -62,8 +62,8 @@ class JwtSecretFallbackTestCase(unittest.TestCase):
         with patch.dict(
             os.environ,
             {
-                'JWT_SECRET_KEY': 'current-secret',
-                'JWT_SECRET_KEY_PREVIOUS': 'previous-secret',
+                'JWT_SECRET_KEY': 'current-secret-key-at-least-32bx',
+                'JWT_SECRET_KEY_PREVIOUS': 'previous-secret-key-at-least-32b',
                 'JWT_SECRET_KEY_FALLBACKS': '',
             },
             clear=False,

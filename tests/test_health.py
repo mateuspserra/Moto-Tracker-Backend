@@ -73,7 +73,7 @@ class HealthRoutesTestCase(unittest.TestCase):
                 "iat": future_iat,
                 "exp": future_iat + timedelta(days=1),
             },
-            os.environ.get("JWT_SECRET_KEY", "dev-only-jwt-not-for-production"),
+            os.environ.get("JWT_SECRET_KEY", "dev-only-jwt-not-for-production-32b"),
             algorithm="HS256",
         )
         response = self.client.get(
