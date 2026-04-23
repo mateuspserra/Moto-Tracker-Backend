@@ -808,7 +808,8 @@ def cancel_subscription():
         return err
 
     sub = get_or_create_subscription(user)
-    if sub.billing_provider == 'google_play':
+    billing_provider = getattr(sub, 'billing_provider', None)
+    if billing_provider == 'google_play':
         return jsonify({
             'error': 'Assinaturas do Android devem ser gerenciadas pela Google Play.',
         }), 400

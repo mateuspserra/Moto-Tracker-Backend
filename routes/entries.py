@@ -42,6 +42,16 @@ def list_entries():
     return jsonify([e.to_dict() for e in q.all()])
 
 
+@entries_bp.route('/<int:entry_id>', methods=['GET'])
+@jwt_required
+def get_entry(entry_id):
+    user = current_user()
+    entry = Entry.query.filter_by(id=entry_id, user_id=user.id).first()
+    if not entry:
+        return jsonify({'error': 'Registro nao encontrado'}), 404
+    return jsonify(entry.to_dict())
+
+
 @entries_bp.route('', methods=['POST'])
 @jwt_required
 def create_entry():

@@ -2160,10 +2160,7 @@ def admin_get_ticket(ticket_id):
     _, err = _require_admin()
     if err: return err
 
-    ticket = SupportTicket.query.options(
-        selectinload(SupportTicket.user),
-        selectinload(SupportTicket.messages),
-    ).filter_by(id=ticket_id).first()
+    ticket = db.session.get(SupportTicket, ticket_id)
     if not ticket:
         return jsonify({'error': 'Chamado não encontrado'}), 404
 

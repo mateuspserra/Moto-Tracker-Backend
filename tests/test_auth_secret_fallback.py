@@ -76,7 +76,7 @@ class JwtSecretFallbackTestCase(unittest.TestCase):
             payload = response.get_json()
             self.assertEqual(payload['email'], 'fallback@example.com')
 
-    def test_admin_bypass_defaults_to_true_in_production(self):
+    def test_admin_bypass_defaults_to_false_in_production(self):
         with patch.dict(
             os.environ,
             {
@@ -86,7 +86,7 @@ class JwtSecretFallbackTestCase(unittest.TestCase):
             },
             clear=False,
         ):
-            self.assertTrue(_admin_bypass_auth_enabled())
+            self.assertFalse(_admin_bypass_auth_enabled())
 
     def test_admin_bypass_defaults_to_false_outside_production(self):
         with patch.dict(
@@ -113,7 +113,7 @@ class JwtSecretFallbackTestCase(unittest.TestCase):
             response = self.client.get('/api/me')
             self.assertEqual(response.status_code, 401)
 
-    def test_admin_bypass_still_applies_to_admin_routes(self):
+    def test_admin_routes_require_auth_when_bypass_is_not_explicitly_enabled(self):
         with patch.dict(
             os.environ,
             {
@@ -124,9 +124,46 @@ class JwtSecretFallbackTestCase(unittest.TestCase):
             clear=False,
         ):
             response = self.client.get('/api/admin/stats')
+            self.assertEqual(response.status_code, 401)
+
+    def test_admin_bypass_only_works_explicitly_outside_production(self):
+        with patch.dict(
+            os.environ,
+            {
+                'RAILWAY_ENVIRONMENT': '',
+                'FLASK_ENV': 'development',
+                'ADMIN_BYPASS_AUTH': 'true',
+            },
+            clear=False,
+        ):
+            self.assertTrue(_admin_bypass_auth_enabled())
+            response = self.client.get('/api/admin/stats')
             self.assertEqual(response.status_code, 200)
             payload = response.get_json()
             self.assertIn('total_users', payload)
+
+    def test_login_is_rate_limited_when_redis_is_unavailable(self):
+        with patch('app._get_redis', side_effect=RuntimeError('redis down')), \
+             patch('app._should_fail_closed_rate_limit', return_value=True):
+            response = self.client.post(
+                '/api/auth/login',
+                json={
+                    'email': 'fallback@example.com',
+                    'password': 'senha123456',
+                },
+            )
+        self.assertEqual(response.status_code, 429)
+        self.assertIn('Muitas tentativas', response.get_json()['error'])
+
+    def test_forgot_password_is_rate_limited_when_redis_is_unavailable(self):
+        with patch('app._get_redis', side_effect=RuntimeError('redis down')), \
+             patch('app._should_fail_closed_rate_limit', return_value=True):
+            response = self.client.post(
+                '/api/auth/forgot-password',
+                json={'email': 'fallback@example.com'},
+            )
+        self.assertEqual(response.status_code, 429)
+        self.assertIn('Muitas tentativas', response.get_json()['error'])
 
 
 if __name__ == '__main__':

@@ -195,11 +195,22 @@ def _get_redis():
     return _redis_client
 
 
-def _check_rate_limit(endpoint: str, subject: str = '') -> bool:
+def _should_fail_closed_rate_limit() -> bool:
+    return bool(
+        not app.config.get('TESTING')
+        and (
+            os.environ.get('RAILWAY_ENVIRONMENT')
+            or os.environ.get('FLASK_ENV') == 'production'
+        )
+    )
+
+
+def _check_rate_limit(endpoint: str, subject: str = '', *, fail_closed: bool = False) -> bool:
     """
     Sliding window rate limiter usando Redis INCR + EXPIRE.
-    Retorna True se a request está dentro do limite, False se excedeu.
-    Em caso de erro no Redis, falha aberta (não bloqueia).
+    Retorna True se a request esta dentro do limite, False se excedeu.
+    Em caso de erro no Redis, algumas rotas falham fechado para manter
+    protecao anti-abuso minima em modo degradado.
     """
     ip = _get_real_ip()
     max_calls, window = _RATE_LIMITS.get(endpoint, (20, 60))
@@ -211,8 +222,16 @@ def _check_rate_limit(endpoint: str, subject: str = '') -> bool:
         if count == 1:
             r.expire(key, window)  # define TTL apenas na primeira chamada
         return count <= max_calls
-    except Exception:
-        return True  # falha aberta — não bloqueia se Redis estiver fora
+    except Exception as exc:
+        effective_fail_closed = bool(fail_closed and _should_fail_closed_rate_limit())
+        app.logger.warning(
+            '[rate-limit] redis indisponivel endpoint=%s subject=%s fail_closed=%s erro=%s',
+            endpoint,
+            subject_norm or '-',
+            effective_fail_closed,
+            exc,
+        )
+        return not effective_fail_closed
 
 # jwt_required, current_user e make_token já são importados de auth.py
 
@@ -421,6 +440,16 @@ def _cancel_recurring_subscription_before_account_deletion(user):
         )
 
 
+def _delete_account_related_rows(user):
+    from models import AppConfig, DeviceTrial, MaintenanceLog
+
+    MaintenanceLog.query.filter_by(user_id=user.id).delete(synchronize_session=False)
+    DeviceTrial.query.filter_by(user_id=user.id).delete(synchronize_session=False)
+    AppConfig.query.filter_by(key=f'assigned_coupon_user_{user.id}').delete(
+        synchronize_session=False
+    )
+
+
 from schemas import LoginSchema, RegisterSchema, ForgotPasswordSchema, ResetPasswordSchema, UpdateNameSchema, UpdatePasswordSchema, GoogleTokenSchema, validate_string
 
 @app.route('/api/health')
@@ -432,7 +461,7 @@ app.add_url_rule('/health', endpoint='health_alias', view_func=health)
 
 @app.route('/api/auth/login', methods=['POST'])
 def login():
-    if not _check_rate_limit('login'):
+    if not _check_rate_limit('login', fail_closed=True):
         return jsonify({'error': 'Muitas tentativas. Aguarde alguns minutos e tente novamente.'}), 429
     payload = request.get_json() or {}
     raw_email = str(payload.get('email') or '').strip().lower()
@@ -447,7 +476,7 @@ def login():
             password = data.password
     except ValueError as e:
         return jsonify({'error': str(e)}), 400
-    if not _check_rate_limit('login', email):
+    if not _check_rate_limit('login', email, fail_closed=True):
         return jsonify({'error': 'Muitas tentativas para este usuário. Aguarde alguns minutos e tente novamente.'}), 429
 
     user = User.query.filter_by(email=email).first()
@@ -457,13 +486,13 @@ def login():
 
 @app.route('/api/auth/register', methods=['POST'])
 def register():
-    if not _check_rate_limit('register'):
+    if not _check_rate_limit('register', fail_closed=True):
         return jsonify({'error': 'Muitas tentativas. Aguarde antes de criar uma nova conta.'}), 429
     try:
         data = RegisterSchema(**(request.get_json() or {}))
     except ValueError as e:
         return jsonify({'error': str(e)}), 400
-    if not _check_rate_limit('register', data.email):
+    if not _check_rate_limit('register', data.email, fail_closed=True):
         return jsonify({'error': 'Muitas tentativas para este email. Aguarde antes de tentar novamente.'}), 429
 
     # Email único
@@ -538,7 +567,7 @@ def _verify_google_id_token(id_token: str):
 @app.route('/auth/google/login', methods=['POST'])
 @app.route('/api/auth/google/login', methods=['POST'])
 def google_login():
-    if not _check_rate_limit('login'):
+    if not _check_rate_limit('login', fail_closed=True):
         return jsonify({'error': 'Muitas tentativas. Aguarde alguns minutos e tente novamente.'}), 429
     try:
         data = GoogleTokenSchema(**(request.get_json() or {}))
@@ -547,7 +576,7 @@ def google_login():
     info, err = _verify_google_id_token(data.id_token)
     if err:
         return jsonify({'error': err}), 401
-    if not _check_rate_limit('login', info['email']):
+    if not _check_rate_limit('login', info['email'], fail_closed=True):
         return jsonify({'error': 'Muitas tentativas para este usuário. Aguarde alguns minutos e tente novamente.'}), 429
 
     user = User.query.filter_by(google_sub=info['sub']).first()
@@ -746,13 +775,13 @@ def send_email(to_email, subject, html_body):
 
 @app.route('/api/auth/forgot-password', methods=['POST'])
 def forgot_password():
-    if not _check_rate_limit('forgot'):
+    if not _check_rate_limit('forgot', fail_closed=True):
         return jsonify({'error': 'Muitas tentativas. Aguarde antes de solicitar outro link.'}), 429
     try:
         data = ForgotPasswordSchema(**(request.get_json() or {}))
     except ValueError as e:
         return jsonify({'error': str(e)}), 400
-    if not _check_rate_limit('forgot', data.email):
+    if not _check_rate_limit('forgot', data.email, fail_closed=True):
         return jsonify({'error': 'Muitas tentativas para este email. Aguarde antes de solicitar outro link.'}), 429
 
     user = User.query.filter_by(email=data.email).first()
@@ -807,10 +836,39 @@ def reset_password():
 @app.route('/api/me', methods=['GET', 'DELETE'])
 @jwt_required
 def api_me():
-    # Account profile and deletion endpoint.
     user = current_user()
     if not user:
-        return jsonify({'error': 'Usuário não encontrado'}), 404
+        return jsonify({'error': 'Usuario nao encontrado'}), 404
+
+    if request.method == 'DELETE':
+        payload = request.get_json(silent=True) or {}
+        confirmation = str(payload.get('confirmation') or '').strip().upper()
+        if confirmation != 'EXCLUIR':
+            return jsonify({'error': 'Digite EXCLUIR para confirmar a exclusao da conta.'}), 400
+        if user.is_admin:
+            return jsonify({'error': 'Contas administrativas nao podem ser excluidas por este fluxo.'}), 403
+        if (user.auth_provider or 'email') == 'email':
+            password = str(payload.get('password') or '')
+            if not password:
+                return jsonify({'error': 'Informe sua senha atual para excluir a conta.'}), 400
+            if not user.password_hash or not user.check_password(password):
+                return jsonify({'error': 'Senha atual incorreta.'}), 400
+
+        try:
+            _cancel_recurring_subscription_before_account_deletion(user)
+            _delete_account_related_rows(user)
+            db.session.delete(user)
+            db.session.commit()
+            app.logger.info('[ACCOUNT_DELETE] Conta excluida com sucesso: user_id=%s', user.id)
+            return jsonify({'ok': True, 'message': 'Conta excluida com sucesso.'})
+        except RuntimeError as exc:
+            db.session.rollback()
+            return jsonify({'error': str(exc)}), 409
+        except Exception:
+            db.session.rollback()
+            app.logger.exception('[ACCOUNT_DELETE] Falha inesperada ao excluir conta: user_id=%s', user.id)
+            return jsonify({'error': 'Nao foi possivel excluir sua conta agora.'}), 500
+
     from models import Subscription
     sub = user.subscription
     if not sub:
@@ -821,7 +879,6 @@ def api_me():
     data['subscription'] = sub.to_dict()
     return jsonify(data)
 
-# ── /api/summary ───────────────────────────────────────────────────────────────
 @app.route('/api/summary')
 @jwt_required
 def api_summary():
