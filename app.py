@@ -607,8 +607,6 @@ def ops_inline_expiry_sweep():
 
 @app.route('/api/auth/login', methods=['POST'])
 def login():
-    if not _check_rate_limit('login_ip', fail_closed=True):
-        return jsonify({'error': 'Muitas tentativas. Aguarde alguns minutos e tente novamente.'}), 429
     payload = request.get_json() or {}
     raw_email = str(payload.get('email') or '').strip().lower()
     try:
@@ -715,14 +713,14 @@ def _verify_google_id_token(id_token: str):
 @app.route('/auth/google/login', methods=['POST'])
 @app.route('/api/auth/google/login', methods=['POST'])
 def google_login():
-    if not _check_rate_limit('login_ip', fail_closed=True):
-        return jsonify({'error': 'Muitas tentativas. Aguarde alguns minutos e tente novamente.'}), 429
     try:
         data = GoogleTokenSchema(**(request.get_json() or {}))
     except ValueError as e:
         return jsonify({'error': str(e)}), 400
     info, err = _verify_google_id_token(data.id_token)
     if err:
+        if not _check_rate_limit('login_ip', fail_closed=True):
+            return jsonify({'error': 'Muitas tentativas. Aguarde alguns minutos e tente novamente.'}), 429
         return jsonify({'error': err}), 401
 
     user = User.query.filter_by(google_sub=info['sub']).first()
