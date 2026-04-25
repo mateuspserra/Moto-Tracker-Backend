@@ -55,7 +55,7 @@ class AdminReleaseWorkflowRoutingTestCase(unittest.TestCase):
         token = make_token(self.admin_id, is_admin=True)
         return {'Authorization': f'Bearer {token}'}
 
-    def test_deploy_preview_dispatches_preview_workflow_on_preview_branch(self):
+    def test_deploy_rejects_ota_workflows(self):
         requests = []
 
         def fake_urlopen(req, timeout=15):
@@ -75,15 +75,9 @@ class AdminReleaseWorkflowRoutingTestCase(unittest.TestCase):
                 headers=self._auth_headers(),
             )
 
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(len(requests), 1)
-        req = requests[0]
-        payload = json.loads(req.data.decode())
-
-        self.assertIn('/actions/workflows/eas-preview.yml/dispatches', req.full_url)
-        self.assertEqual(payload['ref'], 'preview')
-        self.assertEqual(payload['inputs']['action'], 'update')
-        self.assertEqual(payload['inputs']['message'], 'Teste preview')
+        self.assertEqual(response.status_code, 410)
+        self.assertEqual(len(requests), 0)
+        self.assertIn('OTA', response.get_json()['error'])
 
     def test_build_production_dispatches_production_workflow_on_main_branch(self):
         requests = []

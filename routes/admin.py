@@ -1363,6 +1363,10 @@ def admin_deploy():
     admin, err = _require_admin()
     if err: return err
 
+    return jsonify({
+        'error': 'Atualizacoes OTA foram desativadas. Gere uma AAB e publique pela Play Store.'
+    }), 410
+
     data    = request.get_json() or {}
     message = data.get('message', 'Atualização via painel admin').strip()
     target  = _release_target(data.get('branch', 'production'))
