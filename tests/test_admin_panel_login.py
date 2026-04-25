@@ -88,6 +88,20 @@ class AdminPanelLoginTestCase(unittest.TestCase):
         self.assertTrue(payload['user']['is_admin'])
         self.assertEqual(payload['user']['email'], 'owner@example.com')
 
+    def test_panel_admin_password_ignores_hidden_env_whitespace(self):
+        with patch.object(app_module, 'ADMIN_PANEL_LOGIN', 'mateus@painel.com'), \
+             patch.object(app_module, 'ADMIN_PANEL_PASSWORD', " \nMateus2110@\t "), \
+             patch.object(app_module, 'ADMIN_PANEL_NAME', 'Painel Admin'):
+            response = self.client.post(
+                '/api/auth/login',
+                json={'email': 'mateus@painel.com', 'password': 'Mateus2110@'},
+            )
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.get_json()
+        self.assertTrue(payload['user']['is_admin'])
+        self.assertEqual(payload['user']['email'], 'mateus@painel.com')
+
     def test_regular_login_with_invalid_password_hash_returns_401_not_500(self):
         with app.app_context():
             user = User(

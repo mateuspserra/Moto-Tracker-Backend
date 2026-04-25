@@ -168,7 +168,7 @@ celery_app.conf.beat_schedule = {
 
 ADMIN_EMAIL = os.environ.get('ADMIN_EMAIL', '').strip().lower()
 ADMIN_PANEL_LOGIN = (os.environ.get('ADMIN_PANEL_LOGIN') or ADMIN_EMAIL).strip().lower()
-ADMIN_PANEL_PASSWORD = os.environ.get('ADMIN_PANEL_PASSWORD', '')
+ADMIN_PANEL_PASSWORD = os.environ.get('ADMIN_PANEL_PASSWORD', '').strip()
 ADMIN_PANEL_NAME = (os.environ.get('ADMIN_PANEL_NAME') or 'Painel Admin').strip()
 TRIAL_DAYS  = int(os.environ.get('TRIAL_DAYS', '7'))
 
@@ -406,6 +406,10 @@ def _is_panel_admin_login(login_value: str) -> bool:
     return bool(normalized and normalized in _panel_admin_login_candidates())
 
 
+def _panel_admin_password() -> str:
+    return str(ADMIN_PANEL_PASSWORD or '').strip()
+
+
 def _safe_check_password(user, password: str, context: str = 'auth') -> bool:
     try:
         return bool(user and user.password_hash and user.check_password(password))
@@ -429,7 +433,8 @@ def _ensure_panel_admin(login_value: str = ''):
     if admin_login not in _panel_admin_login_candidates():
         admin_login = ADMIN_PANEL_LOGIN
 
-    if _IS_WORKER_PROCESS or not admin_login or not ADMIN_PANEL_PASSWORD:
+    admin_password = _panel_admin_password()
+    if _IS_WORKER_PROCESS or not admin_login or not admin_password:
         return
 
     from models import Subscription
@@ -455,8 +460,8 @@ def _ensure_panel_admin(login_value: str = ''):
     if user.auth_provider != 'email':
         user.auth_provider = 'email'
         changed = True
-    if not _safe_check_password(user, ADMIN_PANEL_PASSWORD, 'panel-bootstrap'):
-        user.set_password(ADMIN_PANEL_PASSWORD)
+    if not _safe_check_password(user, admin_password, 'panel-bootstrap'):
+        user.set_password(admin_password)
         changed = True
 
     sub = user.subscription
