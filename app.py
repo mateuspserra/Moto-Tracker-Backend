@@ -10,6 +10,7 @@ from models import db, User, Waitlist
 from celery import Celery, Task
 from sqlalchemy import text
 from threading import Lock
+from werkzeug.exceptions import HTTPException
 
 # Inicializar Sentry para monitoramento de erros de forma fail-safe.
 _SENTRY_AVAILABLE = False
@@ -91,6 +92,27 @@ CORS(app,
      supports_credentials=False,
      allow_headers=["Content-Type", "Authorization"],
      methods=["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"])
+
+
+def _wants_json_error() -> bool:
+    path = str(request.path or '')
+    return path.startswith('/api/') or path in {'/health', '/readiness'}
+
+
+@app.errorhandler(HTTPException)
+def handle_http_error(exc):
+    if _wants_json_error():
+        return jsonify({'error': exc.description or exc.name}), exc.code
+    return exc
+
+
+@app.errorhandler(Exception)
+def handle_unexpected_error(exc):
+    if app.config.get('TESTING'):
+        raise exc
+    db.session.rollback()
+    app.logger.exception('[api] erro inesperado path=%s method=%s', request.path, request.method)
+    return jsonify({'error': 'Erro no servidor. Tente novamente em instantes.'}), 500
 
 # ── Proxy fix (Railway / reverse proxy) ───────────────────────────────────────
 from werkzeug.middleware.proxy_fix import ProxyFix
@@ -379,6 +401,19 @@ def _is_panel_admin_login(login_value: str) -> bool:
     )
 
 
+def _safe_check_password(user, password: str, context: str = 'auth') -> bool:
+    try:
+        return bool(user and user.password_hash and user.check_password(password))
+    except Exception as exc:
+        app.logger.warning(
+            '[auth] falha ao verificar senha context=%s user_id=%s erro=%s',
+            context,
+            getattr(user, 'id', None),
+            exc,
+        )
+        return False
+
+
 def _ensure_panel_admin():
     """
     Garante que o admin do painel exista no banco do ambiente novo.
@@ -411,7 +446,7 @@ def _ensure_panel_admin():
     if user.auth_provider != 'email':
         user.auth_provider = 'email'
         changed = True
-    if not user.password_hash or not user.check_password(ADMIN_PANEL_PASSWORD):
+    if not _safe_check_password(user, ADMIN_PANEL_PASSWORD, 'panel-bootstrap'):
         user.set_password(ADMIN_PANEL_PASSWORD)
         changed = True
 
@@ -621,7 +656,7 @@ def login():
     except ValueError as e:
         return jsonify({'error': str(e)}), 400
     user = User.query.filter_by(email=email).first()
-    if not user or not user.password_hash or not user.check_password(password):
+    if not _safe_check_password(user, password, 'login'):
         if not _check_rate_limit('login_subject', email, fail_closed=True):
             return jsonify({'error': 'Muitas tentativas para este usuário. Aguarde alguns minutos e tente novamente.'}), 429
         return jsonify({'error': 'Email ou senha incorretos'}), 401
@@ -1008,7 +1043,7 @@ def api_me():
             password = str(payload.get('password') or '')
             if not password:
                 return jsonify({'error': 'Informe sua senha atual para excluir a conta.'}), 400
-            if not user.password_hash or not user.check_password(password):
+            if not _safe_check_password(user, password, 'account-delete'):
                 return jsonify({'error': 'Senha atual incorreta.'}), 400
 
         try:
@@ -1096,7 +1131,7 @@ def update_password():
     data = request.get_json() or {}
     old_password = data.get('old_password', '')
     new_password = data.get('new_password', '')
-    if not user.check_password(old_password):
+    if not _safe_check_password(user, old_password, 'password-change'):
         return jsonify({'error': 'Senha atual incorreta'}), 400
     if len(new_password) < 8:
         return jsonify({'error': 'Nova senha deve ter ao menos 8 caracteres'}), 400

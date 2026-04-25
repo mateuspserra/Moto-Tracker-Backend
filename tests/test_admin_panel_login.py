@@ -11,12 +11,16 @@ class AdminPanelLoginTestCase(unittest.TestCase):
         app.config['TESTING'] = True
         app.config['SQLALCHEMY_DATABASE_URI'] = 'sqlite:///:memory:'
         self.client = app.test_client()
+        app_module._LOCAL_RATE_LIMITS.clear()
+        app_module._rate_limit_redis_retry_at = 0.0
 
         with app.app_context():
             db.drop_all()
             db.create_all()
 
     def tearDown(self):
+        app_module._LOCAL_RATE_LIMITS.clear()
+        app_module._rate_limit_redis_retry_at = 0.0
         with app.app_context():
             db.session.remove()
             db.drop_all()
@@ -41,6 +45,52 @@ class AdminPanelLoginTestCase(unittest.TestCase):
         payload = response.get_json()
         self.assertTrue(payload['user']['is_admin'])
         self.assertEqual(payload['user']['email'], 'mateus@painel')
+
+    def test_panel_admin_login_repairs_invalid_password_hash(self):
+        with app.app_context():
+            user = User(
+                email='admin@example.com',
+                name='Admin',
+                is_admin=True,
+                auth_provider='email',
+                password_hash='invalid-hash',
+            )
+            db.session.add(user)
+            db.session.commit()
+
+        with patch.object(app_module, 'ADMIN_PANEL_LOGIN', 'admin@example.com'), \
+             patch.object(app_module, 'ADMIN_PANEL_PASSWORD', 'SenhaAdmin123!'), \
+             patch.object(app_module, 'ADMIN_PANEL_NAME', 'Painel Admin'):
+            response = self.client.post(
+                '/api/auth/login',
+                json={'email': 'admin@example.com', 'password': 'SenhaAdmin123!'},
+            )
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.get_json()
+        self.assertTrue(payload['user']['is_admin'])
+        with app.app_context():
+            user = User.query.filter_by(email='admin@example.com').first()
+            self.assertTrue(user.check_password('SenhaAdmin123!'))
+
+    def test_regular_login_with_invalid_password_hash_returns_401_not_500(self):
+        with app.app_context():
+            user = User(
+                email='broken@example.com',
+                name='Broken User',
+                auth_provider='email',
+                password_hash='invalid-hash',
+            )
+            db.session.add(user)
+            db.session.commit()
+
+        response = self.client.post(
+            '/api/auth/login',
+            json={'email': 'broken@example.com', 'password': 'senha123456'},
+        )
+
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(response.get_json()['error'], 'Email ou senha incorretos')
 
 
 if __name__ == '__main__':
