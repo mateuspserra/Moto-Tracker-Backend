@@ -203,12 +203,13 @@ Nesse modo:
 
 ## Admin do painel
 
-Para manter um login fixo do painel admin em ambiente novo, configure:
+Para manter acesso fixo ao painel admin em ambiente novo, configure uma chave unica. O operador nao digita email no painel; `ADMIN_PANEL_LOGIN` e apenas o identificador interno do usuario admin no banco.
 
 ```env
 ADMIN_PANEL_LOGIN=admin@example.com
-ADMIN_PANEL_PASSWORD=troque-esta-senha-em-producao
+ADMIN_PANEL_ACCESS_KEY=troque-esta-chave-em-producao
 ADMIN_PANEL_NAME=Painel Admin
+# ADMIN_PANEL_PASSWORD=troque-esta-chave-em-producao
 ```
 
 Se configurado, o backend cria/sincroniza esse usuário admin automaticamente no startup.

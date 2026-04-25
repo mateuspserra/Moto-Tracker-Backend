@@ -25,26 +25,43 @@ class AdminPanelLoginTestCase(unittest.TestCase):
             db.session.remove()
             db.drop_all()
 
-    def test_bootstrap_panel_admin_allows_non_email_login(self):
+    def test_panel_admin_login_accepts_access_key_without_email(self):
         with patch.object(app_module, 'ADMIN_PANEL_LOGIN', 'mateus@painel'), \
-             patch.object(app_module, 'ADMIN_PANEL_PASSWORD', 'Mateus2110@'), \
+             patch.object(app_module, 'ADMIN_PANEL_ACCESS_KEY', 'ChaveAdmin123!'), \
+             patch.object(app_module, 'ADMIN_PANEL_PASSWORD', ''), \
              patch.object(app_module, 'ADMIN_PANEL_NAME', 'Painel Admin'):
             with app.app_context():
                 app_module._ensure_panel_admin()
                 user = User.query.filter_by(email='mateus@painel').first()
                 self.assertIsNotNone(user)
                 self.assertTrue(user.is_admin)
-                self.assertTrue(user.check_password('Mateus2110@'))
+                self.assertTrue(user.check_password('ChaveAdmin123!'))
 
             response = self.client.post(
                 '/api/auth/login',
-                json={'email': 'mateus@painel', 'password': 'Mateus2110@'},
+                json={'access_key': 'ChaveAdmin123!'},
             )
 
         self.assertEqual(response.status_code, 200)
         payload = response.get_json()
         self.assertTrue(payload['user']['is_admin'])
         self.assertEqual(payload['user']['email'], 'mateus@painel')
+
+    def test_panel_admin_email_password_login_is_rejected(self):
+        with patch.object(app_module, 'ADMIN_PANEL_LOGIN', 'mateus@painel.com'), \
+             patch.object(app_module, 'ADMIN_PANEL_ACCESS_KEY', 'ChaveAdmin123!'), \
+             patch.object(app_module, 'ADMIN_PANEL_PASSWORD', ''), \
+             patch.object(app_module, 'ADMIN_PANEL_NAME', 'Painel Admin'):
+            with app.app_context():
+                app_module._ensure_panel_admin()
+
+            response = self.client.post(
+                '/api/auth/login',
+                json={'email': 'mateus@painel.com', 'password': 'ChaveAdmin123!'},
+            )
+
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(response.get_json()['error'], 'Email ou senha incorretos')
 
     def test_panel_admin_login_repairs_invalid_password_hash(self):
         with app.app_context():
@@ -59,11 +76,12 @@ class AdminPanelLoginTestCase(unittest.TestCase):
             db.session.commit()
 
         with patch.object(app_module, 'ADMIN_PANEL_LOGIN', 'admin@example.com'), \
-             patch.object(app_module, 'ADMIN_PANEL_PASSWORD', 'SenhaAdmin123!'), \
+             patch.object(app_module, 'ADMIN_PANEL_ACCESS_KEY', 'SenhaAdmin123!'), \
+             patch.object(app_module, 'ADMIN_PANEL_PASSWORD', ''), \
              patch.object(app_module, 'ADMIN_PANEL_NAME', 'Painel Admin'):
             response = self.client.post(
                 '/api/auth/login',
-                json={'email': 'admin@example.com', 'password': 'SenhaAdmin123!'},
+                json={'access_key': 'SenhaAdmin123!'},
             )
 
         self.assertEqual(response.status_code, 200)
@@ -73,28 +91,30 @@ class AdminPanelLoginTestCase(unittest.TestCase):
             user = User.query.filter_by(email='admin@example.com').first()
             self.assertTrue(user.check_password('SenhaAdmin123!'))
 
-    def test_panel_admin_login_accepts_admin_email_alias(self):
+    def test_panel_admin_access_key_uses_primary_panel_login(self):
         with patch.object(app_module, 'ADMIN_PANEL_LOGIN', 'panel@example.com'), \
              patch.object(app_module, 'ADMIN_EMAIL', 'owner@example.com'), \
-             patch.object(app_module, 'ADMIN_PANEL_PASSWORD', 'SenhaAdmin123!'), \
+             patch.object(app_module, 'ADMIN_PANEL_ACCESS_KEY', 'SenhaAdmin123!'), \
+             patch.object(app_module, 'ADMIN_PANEL_PASSWORD', ''), \
              patch.object(app_module, 'ADMIN_PANEL_NAME', 'Painel Admin'):
             response = self.client.post(
                 '/api/auth/login',
-                json={'email': 'owner@example.com', 'password': 'SenhaAdmin123!'},
+                json={'access_key': 'SenhaAdmin123!'},
             )
 
         self.assertEqual(response.status_code, 200)
         payload = response.get_json()
         self.assertTrue(payload['user']['is_admin'])
-        self.assertEqual(payload['user']['email'], 'owner@example.com')
+        self.assertEqual(payload['user']['email'], 'panel@example.com')
 
-    def test_panel_admin_password_ignores_hidden_env_whitespace(self):
+    def test_legacy_panel_password_env_still_works_and_strips_whitespace(self):
         with patch.object(app_module, 'ADMIN_PANEL_LOGIN', 'mateus@painel.com'), \
+             patch.object(app_module, 'ADMIN_PANEL_ACCESS_KEY', ''), \
              patch.object(app_module, 'ADMIN_PANEL_PASSWORD', " \nMateus2110@\t "), \
              patch.object(app_module, 'ADMIN_PANEL_NAME', 'Painel Admin'):
             response = self.client.post(
                 '/api/auth/login',
-                json={'email': 'mateus@painel.com', 'password': 'Mateus2110@'},
+                json={'access_key': 'Mateus2110@'},
             )
 
         self.assertEqual(response.status_code, 200)

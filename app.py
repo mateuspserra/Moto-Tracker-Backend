@@ -169,6 +169,7 @@ celery_app.conf.beat_schedule = {
 
 ADMIN_EMAIL = os.environ.get('ADMIN_EMAIL', '').strip().lower()
 ADMIN_PANEL_LOGIN = (os.environ.get('ADMIN_PANEL_LOGIN') or ADMIN_EMAIL).strip().lower()
+ADMIN_PANEL_ACCESS_KEY = os.environ.get('ADMIN_PANEL_ACCESS_KEY', '').strip()
 ADMIN_PANEL_PASSWORD = os.environ.get('ADMIN_PANEL_PASSWORD', '').strip()
 ADMIN_PANEL_NAME = (os.environ.get('ADMIN_PANEL_NAME') or 'Painel Admin').strip()
 TRIAL_DAYS  = int(os.environ.get('TRIAL_DAYS', '7'))
@@ -402,13 +403,33 @@ def _panel_admin_login_candidates() -> set[str]:
     }
 
 
+def _primary_panel_admin_login() -> str:
+    for candidate in (ADMIN_PANEL_LOGIN, ADMIN_EMAIL):
+        normalized = str(candidate or '').strip().lower()
+        if normalized:
+            return normalized
+    return ''
+
+
 def _is_panel_admin_login(login_value: str) -> bool:
     normalized = str(login_value or '').strip().lower()
     return bool(normalized and normalized in _panel_admin_login_candidates())
 
 
+def _panel_admin_access_key() -> str:
+    return str(ADMIN_PANEL_ACCESS_KEY or ADMIN_PANEL_PASSWORD or '').strip()
+
+
 def _panel_admin_password() -> str:
-    return str(ADMIN_PANEL_PASSWORD or '').strip()
+    return _panel_admin_access_key()
+
+
+def _panel_access_key_from_payload(payload: dict) -> str:
+    if 'access_key' in payload:
+        return str(payload.get('access_key') or '')
+    if not str(payload.get('email') or '').strip() and 'password' in payload:
+        return str(payload.get('password') or '')
+    return ''
 
 
 def _safe_check_password(user, password: str, context: str = 'auth') -> bool:
@@ -430,12 +451,12 @@ def _ensure_panel_admin(login_value: str = ''):
     Aceita login em formato nÃ£o-RFC, como `mateus@painel`, sem afrouxar a
     validaÃ§Ã£o dos usuÃ¡rios normais.
     """
-    admin_login = str(login_value or ADMIN_PANEL_LOGIN or '').strip().lower()
+    admin_login = str(login_value or _primary_panel_admin_login()).strip().lower()
     if admin_login not in _panel_admin_login_candidates():
-        admin_login = ADMIN_PANEL_LOGIN
+        admin_login = _primary_panel_admin_login()
 
-    admin_password = _panel_admin_password()
-    if _IS_WORKER_PROCESS or not admin_login or not admin_password:
+    admin_access_key = _panel_admin_access_key()
+    if _IS_WORKER_PROCESS or not admin_login or not admin_access_key:
         return
 
     from models import Subscription
@@ -461,8 +482,8 @@ def _ensure_panel_admin(login_value: str = ''):
     if user.auth_provider != 'email':
         user.auth_provider = 'email'
         changed = True
-    if not _safe_check_password(user, admin_password, 'panel-bootstrap'):
-        user.set_password(admin_password)
+    if not _safe_check_password(user, admin_access_key, 'panel-bootstrap'):
+        user.set_password(admin_access_key)
         changed = True
 
     sub = user.subscription
@@ -756,20 +777,37 @@ def ops_inline_expiry_sweep():
 @app.route('/api/auth/login', methods=['POST'])
 def login():
     payload = request.get_json() or {}
-    raw_email = str(payload.get('email') or '').strip().lower()
+    panel_access_key = _panel_access_key_from_payload(payload)
+    if panel_access_key:
+        try:
+            access_key = validate_string(panel_access_key, 'Chave de acesso')
+        except ValueError as e:
+            return jsonify({'error': str(e)}), 400
+
+        email = _primary_panel_admin_login()
+        if not email or not _panel_admin_access_key():
+            app.logger.error('[auth.login] painel admin sem ADMIN_PANEL_LOGIN/ADMIN_PANEL_ACCESS_KEY configurado')
+            return jsonify({'error': 'Painel administrativo nao configurado.'}), 503
+
+        _ensure_panel_admin(email)
+        user = User.query.filter_by(email=email).first()
+        if not _safe_check_password(user, access_key, 'panel-access-key-login'):
+            if not _check_rate_limit('login_subject', 'panel-admin-key', fail_closed=True):
+                return jsonify({'error': 'Muitas tentativas. Aguarde alguns minutos e tente novamente.'}), 429
+            return jsonify({'error': 'Chave de acesso invalida'}), 401
+        _clear_rate_limit('login_subject', 'panel-admin-key')
+        return jsonify(user_response(user))
+
     try:
-        if _is_panel_admin_login(raw_email):
-            _ensure_panel_admin(raw_email)
-            email = raw_email
-            password = validate_string(payload.get('password'), 'Senha')
-        else:
-            data = LoginSchema(**payload)
-            email = data.email
-            password = data.password
+        data = LoginSchema(**payload)
+        email = data.email
+        password = data.password
     except ValueError as e:
         return jsonify({'error': str(e)}), 400
 
     user = User.query.filter_by(email=email).first()
+    if user and user.is_admin:
+        return jsonify({'error': 'Email ou senha incorretos'}), 401
     if not _safe_check_password(user, password, 'login'):
         if not _check_rate_limit('login_subject', email, fail_closed=True):
             return jsonify({'error': 'Muitas tentativas para este usuário. Aguarde alguns minutos e tente novamente.'}), 429
