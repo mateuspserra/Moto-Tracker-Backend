@@ -4,7 +4,7 @@ Autenticação via JWT. Sem sessão web, sem templates.
 """
 
 import os
-from flask import Flask, jsonify, request, g
+from flask import Flask, jsonify, request
 from flask_cors import CORS
 from models import db, User, Waitlist
 from celery import Celery, Task
@@ -152,20 +152,23 @@ TRIAL_DAYS  = int(os.environ.get('TRIAL_DAYS', '7'))
 
 # ── JWT helpers (centralizados em auth.py) ───────────────────────────────────
 from auth import current_token_payload, current_user, jwt_required, make_token, revoke_user_tokens  # noqa: E402
-import jwt as pyjwt
 from datetime import datetime, timedelta, timezone
-from functools import wraps
 
 
 # ── Rate limiting via Redis (sliding window) ─────────────────────────────────
 # Muito mais eficiente que a tabela SQL anterior: sem escrita de disco por
 # request e sem crescimento indefinido da tabela rate_limits.
+_RATE_LIMIT_KEY_VERSION = os.environ.get('RATE_LIMIT_KEY_VERSION', 'v2').strip() or 'v2'
+
 _RATE_LIMITS = {
-    'login':      (10, 300),   # 10 tentativas por 5 minutos
-    'register':   (5,  3600),  # 5 tentativas por hora
-    'forgot':     (5,  3600),  # 5 tentativas por hora
-    'app_events': (120, 60),   # 120 eventos por minuto por IP
-    'presence':   (240, 60),   # 240 heartbeats por minuto por IP
+    'login_ip':         (100, 300),  # limite amplo por IP para evitar abuso sem punir NAT/rede movel
+    'login_subject':    (10,  300),  # limite forte por email/conta
+    'register_ip':      (30,  3600), # limite amplo por IP para bursts de cadastro
+    'register_subject': (5,   3600), # limite por email
+    'forgot_ip':        (30,  3600), # limite amplo por IP para bursts de reset
+    'forgot_subject':   (5,   3600), # limite por email
+    'app_events':       (120, 60),   # 120 eventos por minuto por IP
+    'presence':         (240, 60),   # 240 heartbeats por minuto por IP
 }
 
 def _get_real_ip() -> str:
@@ -217,7 +220,11 @@ def _check_rate_limit(endpoint: str, subject: str = '', *, fail_closed: bool = F
     ip = _get_real_ip()
     max_calls, window = _RATE_LIMITS.get(endpoint, (20, 60))
     subject_norm = (subject or '').strip().lower()
-    key = f"rl:{ip}:{endpoint}:{subject_norm}" if subject_norm else f"rl:{ip}:{endpoint}"
+    key = (
+        f"rl:{_RATE_LIMIT_KEY_VERSION}:{ip}:{endpoint}:{subject_norm}"
+        if subject_norm
+        else f"rl:{_RATE_LIMIT_KEY_VERSION}:{ip}:{endpoint}"
+    )
     try:
         r = _get_redis()
         count = r.incr(key)
@@ -459,7 +466,7 @@ def _reject_impersonated_session(action_label: str):
     return None
 
 
-from schemas import LoginSchema, RegisterSchema, ForgotPasswordSchema, ResetPasswordSchema, UpdateNameSchema, UpdatePasswordSchema, GoogleTokenSchema, validate_string
+from schemas import LoginSchema, RegisterSchema, ForgotPasswordSchema, ResetPasswordSchema, GoogleTokenSchema, validate_string
 
 
 def _health_payload():
@@ -531,7 +538,7 @@ def ops_inline_expiry_sweep():
 
 @app.route('/api/auth/login', methods=['POST'])
 def login():
-    if not _check_rate_limit('login', fail_closed=True):
+    if not _check_rate_limit('login_ip', fail_closed=True):
         return jsonify({'error': 'Muitas tentativas. Aguarde alguns minutos e tente novamente.'}), 429
     payload = request.get_json() or {}
     raw_email = str(payload.get('email') or '').strip().lower()
@@ -546,7 +553,7 @@ def login():
             password = data.password
     except ValueError as e:
         return jsonify({'error': str(e)}), 400
-    if not _check_rate_limit('login', email, fail_closed=True):
+    if not _check_rate_limit('login_subject', email, fail_closed=True):
         return jsonify({'error': 'Muitas tentativas para este usuário. Aguarde alguns minutos e tente novamente.'}), 429
 
     user = User.query.filter_by(email=email).first()
@@ -556,13 +563,13 @@ def login():
 
 @app.route('/api/auth/register', methods=['POST'])
 def register():
-    if not _check_rate_limit('register', fail_closed=True):
+    if not _check_rate_limit('register_ip', fail_closed=True):
         return jsonify({'error': 'Muitas tentativas. Aguarde antes de criar uma nova conta.'}), 429
     try:
         data = RegisterSchema(**(request.get_json() or {}))
     except ValueError as e:
         return jsonify({'error': str(e)}), 400
-    if not _check_rate_limit('register', data.email, fail_closed=True):
+    if not _check_rate_limit('register_subject', data.email, fail_closed=True):
         return jsonify({'error': 'Muitas tentativas para este email. Aguarde antes de tentar novamente.'}), 429
 
     # Email único
@@ -603,7 +610,9 @@ def register():
     return jsonify(user_response(user)), 201
 
 def _verify_google_id_token(id_token: str):
-    import urllib.request, urllib.parse, json as _json
+    import urllib.request
+    import urllib.parse
+    import json as _json
     encoded = urllib.parse.quote_plus(id_token)
     req = urllib.request.Request(
         f'https://oauth2.googleapis.com/tokeninfo?id_token={encoded}',
@@ -637,7 +646,7 @@ def _verify_google_id_token(id_token: str):
 @app.route('/auth/google/login', methods=['POST'])
 @app.route('/api/auth/google/login', methods=['POST'])
 def google_login():
-    if not _check_rate_limit('login', fail_closed=True):
+    if not _check_rate_limit('login_ip', fail_closed=True):
         return jsonify({'error': 'Muitas tentativas. Aguarde alguns minutos e tente novamente.'}), 429
     try:
         data = GoogleTokenSchema(**(request.get_json() or {}))
@@ -646,7 +655,7 @@ def google_login():
     info, err = _verify_google_id_token(data.id_token)
     if err:
         return jsonify({'error': err}), 401
-    if not _check_rate_limit('login', info['email'], fail_closed=True):
+    if not _check_rate_limit('login_subject', info['email'], fail_closed=True):
         return jsonify({'error': 'Muitas tentativas para este usuário. Aguarde alguns minutos e tente novamente.'}), 429
 
     user = User.query.filter_by(google_sub=info['sub']).first()
@@ -769,7 +778,10 @@ def send_email_task(to_email, subject, html_body):
         provider = 'brevo'
     from_addr = os.environ.get('EMAIL_FROM', 'Moto Tracker <onboarding@resend.dev>')
     try:
-        import urllib.request, urllib.error, json as _json, re
+        import urllib.request
+        import urllib.error
+        import json as _json
+        import re
 
         if provider == 'brevo':
             api_key = (os.environ.get('BREVO_API_KEY', '') or os.environ.get('BRAVE_API_KEY', '')).strip()
@@ -845,18 +857,19 @@ def send_email(to_email, subject, html_body):
 
 @app.route('/api/auth/forgot-password', methods=['POST'])
 def forgot_password():
-    if not _check_rate_limit('forgot', fail_closed=True):
+    if not _check_rate_limit('forgot_ip', fail_closed=True):
         return jsonify({'error': 'Muitas tentativas. Aguarde antes de solicitar outro link.'}), 429
     try:
         data = ForgotPasswordSchema(**(request.get_json() or {}))
     except ValueError as e:
         return jsonify({'error': str(e)}), 400
-    if not _check_rate_limit('forgot', data.email, fail_closed=True):
+    if not _check_rate_limit('forgot_subject', data.email, fail_closed=True):
         return jsonify({'error': 'Muitas tentativas para este email. Aguarde antes de solicitar outro link.'}), 429
 
     user = User.query.filter_by(email=data.email).first()
     if user:
-        import secrets, hashlib
+        import secrets
+        import hashlib
         token   = secrets.token_urlsafe(32)
         expires = datetime.now(timezone.utc) + timedelta(hours=2)
         user.reset_token         = hashlib.sha256(token.encode()).hexdigest()
@@ -865,14 +878,20 @@ def forgot_password():
         reset_link = f"mototracker://reset-password?token={token}"
         app_url    = os.environ.get('APP_URL', 'http://localhost:5000')
         fallback_link = f"{app_url}/reset-password?token={token}"
+        button_style = (
+            "display:inline-block;background:#FFD100;color:#000;font-weight:900;"
+            "padding:14px 28px;border-radius:8px;text-decoration:none;margin:16px 0"
+        )
         html = f"""
         <div style="font-family:sans-serif;max-width:480px;margin:auto;background:#111;color:#fff;padding:32px;border-radius:12px">
           <h1 style="color:#FFD100;margin-bottom:8px">🛵 Moto Tracker</h1>
           <p style="color:#999">Você solicitou a redefinição de senha.</p>
-          <a href="{reset_link}" style="display:inline-block;background:#FFD100;color:#000;font-weight:900;padding:14px 28px;border-radius:8px;text-decoration:none;margin:16px 0">
+          <a href="{reset_link}" style="{button_style}">
             REDEFINIR SENHA NO APP
           </a>
-          <p style="color:#666;font-size:12px">Se o botão acima não abrir o app, <a href="{fallback_link}" style="color:#FFD100">clique aqui</a>.</p>
+          <p style="color:#666;font-size:12px">
+            Se o botão acima não abrir o app, <a href="{fallback_link}" style="color:#FFD100">clique aqui</a>.
+          </p>
           <p style="color:#666;font-size:12px">Link válido por 2 horas. Se não foi você, ignore este email.</p>
         </div>
         """

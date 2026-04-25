@@ -7,6 +7,20 @@ from auth import make_token, _admin_bypass_auth_enabled
 from models import User
 
 
+class FakeRedis:
+    def __init__(self):
+        self.counts = {}
+        self.ttls = {}
+
+    def incr(self, key):
+        self.counts[key] = self.counts.get(key, 0) + 1
+        return self.counts[key]
+
+    def expire(self, key, seconds):
+        self.ttls[key] = seconds
+        return True
+
+
 class JwtSecretFallbackTestCase(unittest.TestCase):
     def setUp(self):
         app.config['TESTING'] = True
@@ -152,6 +166,59 @@ class JwtSecretFallbackTestCase(unittest.TestCase):
                     'password': 'senha123456',
                 },
             )
+        self.assertEqual(response.status_code, 429)
+        self.assertIn('Muitas tentativas', response.get_json()['error'])
+
+    def test_login_ip_limit_does_not_block_different_accounts_before_subject_limit(self):
+        fake_redis = FakeRedis()
+        with patch('app._get_redis', return_value=fake_redis):
+            for index in range(10):
+                response = self.client.post(
+                    '/api/auth/login',
+                    json={
+                        'email': f'other-{index}@example.com',
+                        'password': 'senha-errada',
+                    },
+                    environ_base={'REMOTE_ADDR': '203.0.113.10'},
+                )
+                self.assertEqual(response.status_code, 401)
+
+            response = self.client.post(
+                '/api/auth/login',
+                json={
+                    'email': 'fallback@example.com',
+                    'password': 'senha123456',
+                },
+                environ_base={'REMOTE_ADDR': '203.0.113.10'},
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()['user']['email'], 'fallback@example.com')
+
+    def test_login_subject_limit_still_blocks_repeated_attempts_for_same_account(self):
+        fake_redis = FakeRedis()
+        with patch('app._get_redis', return_value=fake_redis):
+            with patch.object(User, 'check_password', return_value=False):
+                for _ in range(10):
+                    response = self.client.post(
+                        '/api/auth/login',
+                        json={
+                            'email': 'fallback@example.com',
+                            'password': 'senha-errada',
+                        },
+                        environ_base={'REMOTE_ADDR': '203.0.113.20'},
+                    )
+                    self.assertEqual(response.status_code, 401)
+
+            response = self.client.post(
+                '/api/auth/login',
+                json={
+                    'email': 'fallback@example.com',
+                    'password': 'senha123456',
+                },
+                environ_base={'REMOTE_ADDR': '203.0.113.20'},
+            )
+
         self.assertEqual(response.status_code, 429)
         self.assertIn('Muitas tentativas', response.get_json()['error'])
 
