@@ -8,6 +8,7 @@ from flask import Flask, jsonify, request
 from flask_cors import CORS
 from models import db, User, Waitlist
 from celery import Celery, Task
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy import text
 from threading import Lock
 from werkzeug.exceptions import HTTPException
@@ -710,6 +711,7 @@ def login():
             password = data.password
     except ValueError as e:
         return jsonify({'error': str(e)}), 400
+
     user = User.query.filter_by(email=email).first()
     if not _safe_check_password(user, password, 'login'):
         if not _check_rate_limit('login_subject', email, fail_closed=True):
@@ -717,6 +719,62 @@ def login():
         return jsonify({'error': 'Email ou senha incorretos'}), 401
     _clear_rate_limit('login_subject', email)
     return jsonify(user_response(user))
+
+
+def _registration_error(stage: str, exc: Exception):
+    db.session.rollback()
+    app.logger.exception('[auth.register] falha stage=%s', stage)
+    return jsonify({
+        'error': 'Erro no servidor. Tente novamente em instantes.',
+        'code': f'register_{stage}',
+    }), 500
+
+
+def _create_registration_subscription(user_id: int, is_admin: bool, raw_device_id: str):
+    from models import Subscription, DeviceTrial
+
+    if Subscription.query.filter_by(user_id=user_id).first():
+        return
+
+    if is_admin:
+        db.session.add(Subscription(
+            user_id=user_id,
+            plan='pro',
+            status='lifetime',
+            expiry_date=None,
+        ))
+        db.session.commit()
+        return
+
+    device_id = (raw_device_id or '').strip()
+    device_already_used = bool(
+        device_id and DeviceTrial.query.filter_by(device_id=device_id).first()
+    )
+
+    if not device_id or device_already_used:
+        sub = Subscription(user_id=user_id, plan='free', status='free')
+    else:
+        trial_end = datetime.now(timezone.utc) + timedelta(days=TRIAL_DAYS)
+        sub = Subscription(
+            user_id=user_id,
+            plan='pro',
+            status='trial',
+            expiry_date=trial_end,
+        )
+        db.session.add(DeviceTrial(device_id=device_id, user_id=user_id))
+
+    db.session.add(sub)
+    db.session.commit()
+
+
+def _ensure_free_registration_subscription(user_id: int):
+    from models import Subscription
+
+    if Subscription.query.filter_by(user_id=user_id).first():
+        return
+    db.session.add(Subscription(user_id=user_id, plan='free', status='free'))
+    db.session.commit()
+
 
 @app.route('/api/auth/register', methods=['POST'])
 def register():
@@ -726,44 +784,46 @@ def register():
         data = RegisterSchema(**(request.get_json() or {}))
     except ValueError as e:
         return jsonify({'error': str(e)}), 400
+
     if not _check_rate_limit('register_subject', data.email, fail_closed=True):
         return jsonify({'error': 'Muitas tentativas para este email. Aguarde antes de tentar novamente.'}), 429
 
-    # Email único
-    if User.query.filter_by(email=data.email).first():
-        return jsonify({'error': 'Não foi possível criar a conta. Verifique os dados e tente novamente.'}), 409
+    try:
+        if User.query.filter_by(email=data.email).first():
+            return jsonify({'error': 'Nao foi possivel criar a conta. Verifique os dados e tente novamente.'}), 409
 
-    is_admin = bool(ADMIN_EMAIL and data.email == ADMIN_EMAIL)
-    user = User(email=data.email, name=data.name, is_admin=is_admin, auth_provider='email')
-    user.set_password(data.password)
-    db.session.add(user)
-    db.session.flush()  # pega o user.id sem commit
+        is_admin = bool(ADMIN_EMAIL and data.email == ADMIN_EMAIL)
+        user = User(email=data.email, name=data.name, is_admin=is_admin, auth_provider='email')
+        user.set_password(data.password)
+        db.session.add(user)
+        db.session.commit()
+    except IntegrityError as exc:
+        db.session.rollback()
+        try:
+            if User.query.filter_by(email=data.email).first():
+                return jsonify({'error': 'Nao foi possivel criar a conta. Verifique os dados e tente novamente.'}), 409
+        except Exception:
+            db.session.rollback()
+        return _registration_error('user_integrity', exc)
+    except Exception as exc:
+        return _registration_error('user_commit', exc)
 
-    from models import Subscription, DeviceTrial
-    from datetime import datetime, timezone, timedelta
+    user_id = user.id
+    try:
+        _create_registration_subscription(user_id, is_admin, data.device_id)
+    except IntegrityError as exc:
+        db.session.rollback()
+        app.logger.warning('[auth.register] conflito ao criar assinatura/trial user_id=%s: %s', user_id, exc)
+        try:
+            _ensure_free_registration_subscription(user_id)
+        except Exception as fallback_exc:
+            db.session.rollback()
+            app.logger.exception('[auth.register] fallback free falhou user_id=%s: %s', user_id, fallback_exc)
+    except Exception as exc:
+        db.session.rollback()
+        app.logger.exception('[auth.register] assinatura/trial indisponivel user_id=%s: %s', user_id, exc)
 
-    if is_admin:
-        sub = Subscription(user_id=user.id, plan='pro', status='lifetime', expiry_date=None)
-    else:
-        device_id = (data.device_id or '').strip()
-        device_already_used = bool(
-            device_id and DeviceTrial.query.filter_by(device_id=device_id).first()
-        )
-
-        if not device_id or device_already_used:
-            sub = Subscription(user_id=user.id, plan='free', status='free')
-        else:
-            trial_end = datetime.now(timezone.utc) + timedelta(days=TRIAL_DAYS)
-            sub = Subscription(
-                user_id=user.id,
-                plan='pro',
-                status='trial',
-                expiry_date=trial_end,
-            )
-            db.session.add(DeviceTrial(device_id=device_id, user_id=user.id))
-
-    db.session.add(sub)
-    db.session.commit()
+    user = db.session.get(User, user_id) or user
     return jsonify(user_response(user)), 201
 
 def _verify_google_id_token(id_token: str):

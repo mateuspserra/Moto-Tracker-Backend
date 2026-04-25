@@ -3,6 +3,7 @@ Testes de autenticaÃ§Ã£o
 """
 import unittest
 import json
+from unittest.mock import patch
 import app as app_module
 from app import app, db
 
@@ -40,6 +41,33 @@ class AuthTestCase(unittest.TestCase):
         self.assertIn('token', data)
         self.assertIn('user', data)
         self.assertEqual(data['user']['email'], 'test@example.com')
+
+    def test_register_succeeds_when_subscription_creation_fails(self):
+        """Cadastro nao pode retornar 500 se a criacao de assinatura/trial falhar."""
+        with patch(
+            'app._create_registration_subscription',
+            side_effect=RuntimeError('subscription unavailable'),
+        ):
+            response = self.client.post('/api/auth/register',
+                json={
+                    'email': 'fallback@example.com',
+                    'password': 'senha123456',
+                    'name': 'Fallback User',
+                    'device_id': 'device-fallback-1'
+                })
+
+        self.assertEqual(response.status_code, 201)
+        data = json.loads(response.data)
+        self.assertIn('token', data)
+        self.assertEqual(data['user']['email'], 'fallback@example.com')
+        self.assertEqual(data['subscription']['status'], 'free')
+
+        login_response = self.client.post('/api/auth/login',
+            json={
+                'email': 'fallback@example.com',
+                'password': 'senha123456'
+            })
+        self.assertEqual(login_response.status_code, 200)
 
     def test_register_duplicate_email(self):
         """Teste de registro com email duplicado"""
