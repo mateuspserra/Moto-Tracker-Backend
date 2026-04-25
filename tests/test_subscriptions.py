@@ -4,6 +4,7 @@ Testes de assinaturas e planos
 import unittest
 import json
 from datetime import datetime, timezone, timedelta
+import app as app_module
 from app import app, db
 from models import User, Subscription
 
@@ -38,7 +39,7 @@ class SubscriptionsTestCase(unittest.TestCase):
         self.assertEqual(data['subscription']['status'], 'trial')
         self.assertEqual(data['subscription']['plan'], 'pro')
 
-    def test_same_device_no_trial(self):
+    def test_same_device_still_gets_trial(self):
         """Teste de mesmo dispositivo nÃ£o recebe trial novamente"""
         device_id = 'test-device-123'
         
@@ -61,10 +62,10 @@ class SubscriptionsTestCase(unittest.TestCase):
             })
         
         data = json.loads(response.data)
-        self.assertEqual(data['subscription']['status'], 'free')
-        self.assertEqual(data['subscription']['plan'], 'free')
+        self.assertEqual(data['subscription']['status'], 'trial')
+        self.assertEqual(data['subscription']['plan'], 'pro')
 
-    def test_missing_device_id_does_not_get_trial(self):
+    def test_missing_device_id_still_gets_trial(self):
         """Sem device_id estavel nao deve receber trial"""
         response = self.client.post('/api/auth/register',
             json={
@@ -76,8 +77,8 @@ class SubscriptionsTestCase(unittest.TestCase):
 
         self.assertEqual(response.status_code, 201)
         data = json.loads(response.data)
-        self.assertEqual(data['subscription']['status'], 'free')
-        self.assertEqual(data['subscription']['plan'], 'free')
+        self.assertEqual(data['subscription']['status'], 'trial')
+        self.assertEqual(data['subscription']['plan'], 'pro')
 
     def test_admin_gets_lifetime(self):
         """Teste de admin recebe lifetime"""
@@ -134,6 +135,67 @@ class SubscriptionsTestCase(unittest.TestCase):
         sub_dict = sub.to_dict()
 
         self.assertEqual(sub_dict['expires_at'], '2026-05-01T00:00:00+00:00')
+
+    def test_recent_free_accounts_are_backfilled_to_trial(self):
+        with app.app_context():
+            user = User(
+                email='recent-free@example.com',
+                name='Recent Free',
+                created_at=datetime.now(timezone.utc) - timedelta(hours=2),
+            )
+            user.set_password('senha123456')
+            db.session.add(user)
+            db.session.flush()
+            db.session.add(Subscription(user_id=user.id, plan='free', status='free'))
+            db.session.commit()
+
+            changed = app_module._grant_recent_accounts_trial()
+            sub = Subscription.query.filter_by(user_id=user.id).first()
+
+        self.assertEqual(changed, 1)
+        self.assertEqual(sub.plan, 'pro')
+        self.assertEqual(sub.status, 'trial')
+        self.assertIsNotNone(sub.expiry_date)
+
+    def test_recent_backfill_does_not_override_lifetime(self):
+        with app.app_context():
+            user = User(
+                email='recent-life@example.com',
+                name='Recent Lifetime',
+                created_at=datetime.now(timezone.utc) - timedelta(hours=1),
+            )
+            user.set_password('senha123456')
+            db.session.add(user)
+            db.session.flush()
+            db.session.add(Subscription(user_id=user.id, plan='pro', status='lifetime'))
+            db.session.commit()
+
+            changed = app_module._grant_recent_accounts_trial()
+            sub = Subscription.query.filter_by(user_id=user.id).first()
+
+        self.assertEqual(changed, 0)
+        self.assertEqual(sub.plan, 'pro')
+        self.assertEqual(sub.status, 'lifetime')
+
+    def test_recent_backfill_does_not_unban_user(self):
+        with app.app_context():
+            user = User(
+                email='recent-banned@example.com',
+                name='Recent Banned',
+                created_at=datetime.now(timezone.utc) - timedelta(hours=1),
+            )
+            user.set_password('senha123456')
+            db.session.add(user)
+            db.session.flush()
+            db.session.add(Subscription(user_id=user.id, plan='free', status='banned'))
+            db.session.commit()
+
+            changed = app_module._grant_recent_accounts_trial()
+            sub = Subscription.query.filter_by(user_id=user.id).first()
+
+        self.assertEqual(changed, 0)
+        self.assertEqual(sub.plan, 'free')
+        self.assertEqual(sub.status, 'banned')
 
 
 if __name__ == '__main__':

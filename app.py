@@ -200,6 +200,7 @@ ADMIN_PANEL_PASSWORD = os.environ.get('ADMIN_PANEL_PASSWORD', '').strip()
 ADMIN_PANEL_NAME = (os.environ.get('ADMIN_PANEL_NAME') or 'Painel Admin').strip()
 _DEFAULT_PANEL_ADMIN_LOGIN = 'panel-admin@mototracker.local'
 TRIAL_DAYS  = int(os.environ.get('TRIAL_DAYS', '7'))
+TRIAL_BACKFILL_WINDOW_HOURS = int(os.environ.get('TRIAL_BACKFILL_WINDOW_HOURS', '24'))
 
 # ── JWT helpers (centralizados em auth.py) ───────────────────────────────────
 from auth import current_token_payload, current_user, jwt_required, make_token, revoke_user_tokens  # noqa: E402
@@ -641,10 +642,76 @@ def _ensure_response_subscription(user):
     return sub
 
 
+def _trial_expiry_from_now():
+    return datetime.now(timezone.utc) + timedelta(days=TRIAL_DAYS)
+
+
+def _grant_trial_subscription(sub, expiry_date):
+    changed = False
+    if sub.plan != 'pro':
+        sub.plan = 'pro'
+        changed = True
+    if sub.status != 'trial':
+        sub.status = 'trial'
+        changed = True
+    current_expiry = sub.expiry_date
+    if current_expiry and current_expiry.tzinfo is None:
+        current_expiry = current_expiry.replace(tzinfo=timezone.utc)
+    if not current_expiry or current_expiry < expiry_date:
+        sub.expiry_date = expiry_date
+        changed = True
+    return changed
+
+
+def _grant_recent_accounts_trial():
+    if _IS_WORKER_PROCESS:
+        return 0
+
+    from models import Subscription
+
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=TRIAL_BACKFILL_WINDOW_HOURS)
+    users = (
+        User.query
+        .filter(User.is_admin.is_(False))
+        .filter(User.created_at >= cutoff)
+        .order_by(User.id.asc())
+        .all()
+    )
+    changed_count = 0
+    expiry_date = _trial_expiry_from_now()
+
+    for user in users:
+        sub = (
+            Subscription.query
+            .filter_by(user_id=user.id)
+            .order_by(Subscription.id.asc())
+            .first()
+        )
+        if not sub:
+            db.session.add(Subscription(
+                user_id=user.id,
+                plan='pro',
+                status='trial',
+                expiry_date=expiry_date,
+            ))
+            changed_count += 1
+            continue
+        if sub.status in {'active', 'lifetime', 'banned'}:
+            continue
+        if _grant_trial_subscription(sub, expiry_date):
+            changed_count += 1
+
+    if changed_count:
+        db.session.commit()
+        app.logger.info('[startup] trial de %s dias aplicado a %s contas recentes', TRIAL_DAYS, changed_count)
+    return changed_count
+
+
 if not _IS_WORKER_PROCESS:
     with app.app_context():
         for _admin_login in sorted(_panel_admin_login_candidates()):
             _ensure_panel_admin(_admin_login)
+        _grant_recent_accounts_trial()
 
 
 def user_response(user):
@@ -940,20 +1007,13 @@ def _create_registration_subscription(user_id: int, is_admin: bool, raw_device_i
         return
 
     device_id = (raw_device_id or '').strip()
-    device_already_used = bool(
-        device_id and DeviceTrial.query.filter_by(device_id=device_id).first()
+    sub = Subscription(
+        user_id=user_id,
+        plan='pro',
+        status='trial',
+        expiry_date=_trial_expiry_from_now(),
     )
-
-    if not device_id or device_already_used:
-        sub = Subscription(user_id=user_id, plan='free', status='free')
-    else:
-        trial_end = datetime.now(timezone.utc) + timedelta(days=TRIAL_DAYS)
-        sub = Subscription(
-            user_id=user_id,
-            plan='pro',
-            status='trial',
-            expiry_date=trial_end,
-        )
+    if device_id and not DeviceTrial.query.filter_by(device_id=device_id).first():
         db.session.add(DeviceTrial(device_id=device_id, user_id=user_id))
 
     db.session.add(sub)
