@@ -393,12 +393,17 @@ def _run_inline_expiry_sweep_if_due():
         _inline_expiry_lock.release()
 
 
+def _panel_admin_login_candidates() -> set[str]:
+    return {
+        candidate
+        for candidate in (ADMIN_PANEL_LOGIN, ADMIN_EMAIL)
+        if str(candidate or '').strip()
+    }
+
+
 def _is_panel_admin_login(login_value: str) -> bool:
-    return bool(
-        ADMIN_PANEL_LOGIN
-        and login_value
-        and login_value.strip().lower() == ADMIN_PANEL_LOGIN
-    )
+    normalized = str(login_value or '').strip().lower()
+    return bool(normalized and normalized in _panel_admin_login_candidates())
 
 
 def _safe_check_password(user, password: str, context: str = 'auth') -> bool:
@@ -414,21 +419,25 @@ def _safe_check_password(user, password: str, context: str = 'auth') -> bool:
         return False
 
 
-def _ensure_panel_admin():
+def _ensure_panel_admin(login_value: str = ''):
     """
     Garante que o admin do painel exista no banco do ambiente novo.
     Aceita login em formato nÃ£o-RFC, como `mateus@painel`, sem afrouxar a
     validaÃ§Ã£o dos usuÃ¡rios normais.
     """
-    if _IS_WORKER_PROCESS or not ADMIN_PANEL_LOGIN or not ADMIN_PANEL_PASSWORD:
+    admin_login = str(login_value or ADMIN_PANEL_LOGIN or '').strip().lower()
+    if admin_login not in _panel_admin_login_candidates():
+        admin_login = ADMIN_PANEL_LOGIN
+
+    if _IS_WORKER_PROCESS or not admin_login or not ADMIN_PANEL_PASSWORD:
         return
 
     from models import Subscription
 
-    user = User.query.filter_by(email=ADMIN_PANEL_LOGIN).first()
+    user = User.query.filter_by(email=admin_login).first()
     if not user:
         user = User(
-            email=ADMIN_PANEL_LOGIN,
+            email=admin_login,
             name=ADMIN_PANEL_NAME or 'Painel Admin',
             is_admin=True,
             auth_provider='email',
@@ -520,7 +529,8 @@ def _ensure_response_subscription(user):
 
 if not _IS_WORKER_PROCESS:
     with app.app_context():
-        _ensure_panel_admin()
+        for _admin_login in sorted(_panel_admin_login_candidates()):
+            _ensure_panel_admin(_admin_login)
 
 
 def user_response(user):
@@ -686,7 +696,7 @@ def login():
     raw_email = str(payload.get('email') or '').strip().lower()
     try:
         if _is_panel_admin_login(raw_email):
-            _ensure_panel_admin()
+            _ensure_panel_admin(raw_email)
             email = raw_email
             password = validate_string(payload.get('password'), 'Senha')
         else:

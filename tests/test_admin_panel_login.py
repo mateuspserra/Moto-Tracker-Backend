@@ -73,6 +73,21 @@ class AdminPanelLoginTestCase(unittest.TestCase):
             user = User.query.filter_by(email='admin@example.com').first()
             self.assertTrue(user.check_password('SenhaAdmin123!'))
 
+    def test_panel_admin_login_accepts_admin_email_alias(self):
+        with patch.object(app_module, 'ADMIN_PANEL_LOGIN', 'panel@example.com'), \
+             patch.object(app_module, 'ADMIN_EMAIL', 'owner@example.com'), \
+             patch.object(app_module, 'ADMIN_PANEL_PASSWORD', 'SenhaAdmin123!'), \
+             patch.object(app_module, 'ADMIN_PANEL_NAME', 'Painel Admin'):
+            response = self.client.post(
+                '/api/auth/login',
+                json={'email': 'owner@example.com', 'password': 'SenhaAdmin123!'},
+            )
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.get_json()
+        self.assertTrue(payload['user']['is_admin'])
+        self.assertEqual(payload['user']['email'], 'owner@example.com')
+
     def test_regular_login_with_invalid_password_hash_returns_401_not_500(self):
         with app.app_context():
             user = User(
