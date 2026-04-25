@@ -171,6 +171,12 @@ _RATE_LIMITS = {
     'presence':         (240, 60),   # 240 heartbeats por minuto por IP
 }
 
+_LOCAL_RATE_LIMITS = {}
+_LOCAL_RATE_LIMIT_LOCK = Lock()
+_LOCAL_RATE_LIMIT_MAX_KEYS = int(os.environ.get('LOCAL_RATE_LIMIT_MAX_KEYS', '10000'))
+_RATE_LIMIT_REDIS_RETRY_SECONDS = int(os.environ.get('RATE_LIMIT_REDIS_RETRY_SECONDS', '30'))
+_rate_limit_redis_retry_at = 0.0
+
 def _get_real_ip() -> str:
     """
     Retorna o IP real do cliente.
@@ -210,21 +216,83 @@ def _should_fail_closed_rate_limit() -> bool:
     )
 
 
+def _rate_limit_key(endpoint: str, subject: str = '') -> str:
+    ip = _get_real_ip()
+    subject_norm = (subject or '').strip().lower()
+    if subject_norm:
+        return f"rl:{_RATE_LIMIT_KEY_VERSION}:{ip}:{endpoint}:{subject_norm}"
+    return f"rl:{_RATE_LIMIT_KEY_VERSION}:{ip}:{endpoint}"
+
+
+def _check_local_rate_limit(key: str, max_calls: int, window: int) -> bool:
+    """
+    Fallback por processo quando Redis fica indisponivel.
+    Nao e tao forte quanto Redis em multiplas instancias, mas evita outage total
+    de login enquanto ainda limita abuso basico no worker atual.
+    """
+    now = datetime.now(timezone.utc).timestamp()
+    with _LOCAL_RATE_LIMIT_LOCK:
+        if len(_LOCAL_RATE_LIMITS) >= _LOCAL_RATE_LIMIT_MAX_KEYS:
+            expired_keys = [
+                local_key
+                for local_key, (_, expires_at) in _LOCAL_RATE_LIMITS.items()
+                if expires_at <= now
+            ]
+            for local_key in expired_keys:
+                _LOCAL_RATE_LIMITS.pop(local_key, None)
+            while len(_LOCAL_RATE_LIMITS) >= _LOCAL_RATE_LIMIT_MAX_KEYS:
+                _LOCAL_RATE_LIMITS.pop(next(iter(_LOCAL_RATE_LIMITS)), None)
+
+        count, expires_at = _LOCAL_RATE_LIMITS.get(key, (0, now + window))
+        if expires_at <= now:
+            count = 0
+            expires_at = now + window
+        count += 1
+        _LOCAL_RATE_LIMITS[key] = (count, expires_at)
+        return count <= max_calls
+
+
+def _clear_rate_limit(endpoint: str, subject: str = '') -> None:
+    key = _rate_limit_key(endpoint, subject)
+    with _LOCAL_RATE_LIMIT_LOCK:
+        _LOCAL_RATE_LIMITS.pop(key, None)
+    if _rate_limit_redis_is_suppressed():
+        return
+    try:
+        _get_redis().delete(key)
+    except Exception as exc:
+        _suppress_rate_limit_redis()
+        app.logger.info(
+            '[rate-limit] nao foi possivel limpar contador redis endpoint=%s subject=%s erro=%s',
+            endpoint,
+            (subject or '').strip().lower() or '-',
+            exc,
+        )
+
+
+def _rate_limit_redis_is_suppressed() -> bool:
+    return datetime.now(timezone.utc).timestamp() < _rate_limit_redis_retry_at
+
+
+def _suppress_rate_limit_redis() -> None:
+    global _rate_limit_redis_retry_at
+    _rate_limit_redis_retry_at = (
+        datetime.now(timezone.utc).timestamp() + _RATE_LIMIT_REDIS_RETRY_SECONDS
+    )
+
+
 def _check_rate_limit(endpoint: str, subject: str = '', *, fail_closed: bool = False) -> bool:
     """
     Sliding window rate limiter usando Redis INCR + EXPIRE.
     Retorna True se a request esta dentro do limite, False se excedeu.
-    Em caso de erro no Redis, algumas rotas falham fechado para manter
-    protecao anti-abuso minima em modo degradado.
+    Em caso de erro no Redis, usa fallback local por processo para evitar
+    indisponibilidade total de autenticacao em modo degradado.
     """
-    ip = _get_real_ip()
     max_calls, window = _RATE_LIMITS.get(endpoint, (20, 60))
     subject_norm = (subject or '').strip().lower()
-    key = (
-        f"rl:{_RATE_LIMIT_KEY_VERSION}:{ip}:{endpoint}:{subject_norm}"
-        if subject_norm
-        else f"rl:{_RATE_LIMIT_KEY_VERSION}:{ip}:{endpoint}"
-    )
+    key = _rate_limit_key(endpoint, subject)
+    if _rate_limit_redis_is_suppressed():
+        return _check_local_rate_limit(key, max_calls, window)
     try:
         r = _get_redis()
         count = r.incr(key)
@@ -240,7 +308,8 @@ def _check_rate_limit(endpoint: str, subject: str = '', *, fail_closed: bool = F
             effective_fail_closed,
             exc,
         )
-        return not effective_fail_closed
+        _suppress_rate_limit_redis()
+        return _check_local_rate_limit(key, max_calls, window)
 
 # jwt_required, current_user e make_token já são importados de auth.py
 
@@ -553,12 +622,12 @@ def login():
             password = data.password
     except ValueError as e:
         return jsonify({'error': str(e)}), 400
-    if not _check_rate_limit('login_subject', email, fail_closed=True):
-        return jsonify({'error': 'Muitas tentativas para este usuário. Aguarde alguns minutos e tente novamente.'}), 429
-
     user = User.query.filter_by(email=email).first()
     if not user or not user.password_hash or not user.check_password(password):
+        if not _check_rate_limit('login_subject', email, fail_closed=True):
+            return jsonify({'error': 'Muitas tentativas para este usuário. Aguarde alguns minutos e tente novamente.'}), 429
         return jsonify({'error': 'Email ou senha incorretos'}), 401
+    _clear_rate_limit('login_subject', email)
     return jsonify(user_response(user))
 
 @app.route('/api/auth/register', methods=['POST'])
@@ -655,8 +724,6 @@ def google_login():
     info, err = _verify_google_id_token(data.id_token)
     if err:
         return jsonify({'error': err}), 401
-    if not _check_rate_limit('login_subject', info['email'], fail_closed=True):
-        return jsonify({'error': 'Muitas tentativas para este usuário. Aguarde alguns minutos e tente novamente.'}), 429
 
     user = User.query.filter_by(google_sub=info['sub']).first()
     if user:

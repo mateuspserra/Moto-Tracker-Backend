@@ -2,6 +2,7 @@ import os
 import unittest
 from unittest.mock import patch
 
+import app as app_module
 from app import app, db
 from auth import make_token, _admin_bypass_auth_enabled
 from models import User
@@ -20,12 +21,19 @@ class FakeRedis:
         self.ttls[key] = seconds
         return True
 
+    def delete(self, key):
+        self.counts.pop(key, None)
+        self.ttls.pop(key, None)
+        return True
+
 
 class JwtSecretFallbackTestCase(unittest.TestCase):
     def setUp(self):
         app.config['TESTING'] = True
         app.config['SQLALCHEMY_DATABASE_URI'] = 'sqlite:///:memory:'
         self.client = app.test_client()
+        app_module._LOCAL_RATE_LIMITS.clear()
+        app_module._rate_limit_redis_retry_at = 0.0
 
         with app.app_context():
             db.drop_all()
@@ -41,6 +49,8 @@ class JwtSecretFallbackTestCase(unittest.TestCase):
             self.admin_user_id = admin.id
 
     def tearDown(self):
+        app_module._LOCAL_RATE_LIMITS.clear()
+        app_module._rate_limit_redis_retry_at = 0.0
         with app.app_context():
             db.session.remove()
             db.drop_all()
@@ -156,7 +166,7 @@ class JwtSecretFallbackTestCase(unittest.TestCase):
             payload = response.get_json()
             self.assertIn('total_users', payload)
 
-    def test_login_is_rate_limited_when_redis_is_unavailable(self):
+    def test_login_uses_local_rate_limit_when_redis_is_unavailable(self):
         with patch('app._get_redis', side_effect=RuntimeError('redis down')), \
              patch('app._should_fail_closed_rate_limit', return_value=True):
             response = self.client.post(
@@ -166,8 +176,8 @@ class JwtSecretFallbackTestCase(unittest.TestCase):
                     'password': 'senha123456',
                 },
             )
-        self.assertEqual(response.status_code, 429)
-        self.assertIn('Muitas tentativas', response.get_json()['error'])
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()['user']['email'], 'fallback@example.com')
 
     def test_login_ip_limit_does_not_block_different_accounts_before_subject_limit(self):
         fake_redis = FakeRedis()
@@ -195,7 +205,7 @@ class JwtSecretFallbackTestCase(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.get_json()['user']['email'], 'fallback@example.com')
 
-    def test_login_subject_limit_still_blocks_repeated_attempts_for_same_account(self):
+    def test_login_subject_limit_blocks_wrong_attempts_but_allows_correct_password(self):
         fake_redis = FakeRedis()
         with patch('app._get_redis', return_value=fake_redis):
             with patch.object(User, 'check_password', return_value=False):
@@ -214,23 +224,42 @@ class JwtSecretFallbackTestCase(unittest.TestCase):
                 '/api/auth/login',
                 json={
                     'email': 'fallback@example.com',
+                    'password': 'senha-errada',
+                },
+                environ_base={'REMOTE_ADDR': '203.0.113.20'},
+            )
+            self.assertEqual(response.status_code, 429)
+
+            response = self.client.post(
+                '/api/auth/login',
+                json={
+                    'email': 'fallback@example.com',
                     'password': 'senha123456',
                 },
                 environ_base={'REMOTE_ADDR': '203.0.113.20'},
             )
 
-        self.assertEqual(response.status_code, 429)
-        self.assertIn('Muitas tentativas', response.get_json()['error'])
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()['user']['email'], 'fallback@example.com')
 
-    def test_forgot_password_is_rate_limited_when_redis_is_unavailable(self):
+    def test_local_rate_limit_blocks_after_threshold_when_redis_is_unavailable(self):
+        with app.test_request_context('/api/auth/login', environ_base={'REMOTE_ADDR': '203.0.113.30'}), \
+             patch('app._get_redis', side_effect=RuntimeError('redis down')), \
+             patch.dict(app_module._RATE_LIMITS, {'login_ip': (2, 300)}, clear=False):
+            self.assertTrue(app_module._check_rate_limit('login_ip', fail_closed=True))
+            self.assertTrue(app_module._check_rate_limit('login_ip', fail_closed=True))
+            self.assertFalse(app_module._check_rate_limit('login_ip', fail_closed=True))
+
+    def test_forgot_password_uses_local_rate_limit_when_redis_is_unavailable(self):
         with patch('app._get_redis', side_effect=RuntimeError('redis down')), \
-             patch('app._should_fail_closed_rate_limit', return_value=True):
+             patch('app._should_fail_closed_rate_limit', return_value=True), \
+             patch('app.send_email', return_value=True):
             response = self.client.post(
                 '/api/auth/forgot-password',
                 json={'email': 'fallback@example.com'},
             )
-        self.assertEqual(response.status_code, 429)
-        self.assertIn('Muitas tentativas', response.get_json()['error'])
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.get_json()['ok'])
 
     def test_logout_revokes_current_token(self):
         token = make_token(self.user_id, is_admin=False)

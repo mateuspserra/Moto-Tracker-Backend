@@ -1,24 +1,28 @@
 """
-Testes de autenticação
+Testes de autenticaÃ§Ã£o
 """
 import unittest
 import json
+import app as app_module
 from app import app, db
-from models import User
 
 
 class AuthTestCase(unittest.TestCase):
     def setUp(self):
-        """Configuração antes de cada teste"""
+        """ConfiguraÃ§Ã£o antes de cada teste"""
         app.config['TESTING'] = True
         app.config['SQLALCHEMY_DATABASE_URI'] = 'sqlite:///:memory:'
         self.client = app.test_client()
+        app_module._LOCAL_RATE_LIMITS.clear()
+        app_module._rate_limit_redis_retry_at = 0.0
         
         with app.app_context():
             db.create_all()
 
     def tearDown(self):
-        """Limpeza após cada teste"""
+        """Limpeza apÃ³s cada teste"""
+        app_module._LOCAL_RATE_LIMITS.clear()
+        app_module._rate_limit_redis_retry_at = 0.0
         with app.app_context():
             db.session.remove()
             db.drop_all()
@@ -57,7 +61,7 @@ class AuthTestCase(unittest.TestCase):
         self.assertEqual(response.status_code, 409)
 
     def test_register_invalid_email(self):
-        """Teste de registro com email inválido"""
+        """Teste de registro com email invÃ¡lido"""
         response = self.client.post('/api/auth/register', 
             json={
                 'email': 'invalid-email',
@@ -78,7 +82,7 @@ class AuthTestCase(unittest.TestCase):
 
     def test_login_success(self):
         """Teste de login bem-sucedido"""
-        # Registrar usuário
+        # Registrar usuÃ¡rio
         self.client.post('/api/auth/register', 
             json={
                 'email': 'test@example.com',
@@ -98,7 +102,7 @@ class AuthTestCase(unittest.TestCase):
 
     def test_login_wrong_password(self):
         """Teste de login com senha incorreta"""
-        # Registrar usuário
+        # Registrar usuÃ¡rio
         self.client.post('/api/auth/register', 
             json={
                 'email': 'test@example.com',
@@ -115,7 +119,7 @@ class AuthTestCase(unittest.TestCase):
         self.assertEqual(response.status_code, 401)
 
     def test_login_nonexistent_user(self):
-        """Teste de login com usuário inexistente"""
+        """Teste de login com usuÃ¡rio inexistente"""
         response = self.client.post('/api/auth/login', 
             json={
                 'email': 'naoexiste@example.com',
@@ -129,7 +133,7 @@ class AuthTestCase(unittest.TestCase):
         self.assertEqual(response.status_code, 401)
 
     def test_me_with_token(self):
-        """Teste de /api/me com token válido"""
+        """Teste de /api/me com token vÃ¡lido"""
         # Registrar e pegar token
         reg_response = self.client.post('/api/auth/register', 
             json={
