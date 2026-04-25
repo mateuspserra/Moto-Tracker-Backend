@@ -452,9 +452,29 @@ def _safe_check_password(user, password: str, context: str = 'auth') -> bool:
 def _find_existing_panel_admin_by_password(access_key: str):
     if _IS_WORKER_PROCESS or _panel_admin_access_key():
         return None
-    candidates = User.query.filter_by(is_admin=True).order_by(User.id.asc()).all()
+    candidate_by_id = {}
+    configured_logins = [
+        str(candidate or '').strip().lower()
+        for candidate in (ADMIN_PANEL_LOGIN, ADMIN_EMAIL)
+        if str(candidate or '').strip()
+    ]
+    if configured_logins:
+        configured_users = (
+            User.query
+            .filter(User.email.in_(configured_logins))
+            .order_by(User.id.asc())
+            .all()
+        )
+        candidate_by_id.update({candidate.id: candidate for candidate in configured_users})
+    admin_users = User.query.filter_by(is_admin=True).order_by(User.id.asc()).all()
+    candidate_by_id.update({candidate.id: candidate for candidate in admin_users})
+
+    candidates = list(candidate_by_id.values())
     for candidate in candidates:
         if _safe_check_password(candidate, access_key, 'panel-existing-admin-password'):
+            if not candidate.is_admin:
+                candidate.is_admin = True
+                db.session.commit()
             return candidate
     return None
 

@@ -192,6 +192,34 @@ class AdminPanelLoginTestCase(unittest.TestCase):
         self.assertEqual(payload['subscription']['plan'], 'pro')
         self.assertEqual(payload['subscription']['status'], 'lifetime')
 
+    def test_configured_admin_email_can_be_promoted_by_existing_password_without_env_key(self):
+        with app.app_context():
+            user = User(
+                email='owner@example.com',
+                name='Owner',
+                is_admin=False,
+                auth_provider='email',
+            )
+            user.set_password('Mateus1410@')
+            db.session.add(user)
+            db.session.commit()
+
+        with patch.object(app_module, 'ADMIN_PANEL_LOGIN', ''), \
+             patch.object(app_module, 'ADMIN_EMAIL', 'owner@example.com'), \
+             patch.object(app_module, 'ADMIN_PANEL_ACCESS_KEY', ''), \
+             patch.object(app_module, 'ADMIN_PANEL_PASSWORD', ''):
+            response = self.client.post(
+                '/api/auth/login',
+                json={'access_key': 'Mateus1410@'},
+            )
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.get_json()
+        self.assertTrue(payload['user']['is_admin'])
+        with app.app_context():
+            user = User.query.filter_by(email='owner@example.com').first()
+            self.assertTrue(user.is_admin)
+
     def test_missing_panel_key_does_not_bootstrap_admin_from_arbitrary_key(self):
         with patch.object(app_module, 'ADMIN_PANEL_LOGIN', ''), \
              patch.object(app_module, 'ADMIN_EMAIL', ''), \
