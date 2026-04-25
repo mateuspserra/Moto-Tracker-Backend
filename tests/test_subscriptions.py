@@ -10,7 +10,7 @@ from models import User, Subscription
 
 class SubscriptionsTestCase(unittest.TestCase):
     def setUp(self):
-        """Configuração antes de cada teste"""
+        """ConfiguraÃ§Ã£o antes de cada teste"""
         app.config['TESTING'] = True
         app.config['SQLALCHEMY_DATABASE_URI'] = 'sqlite:///:memory:'
         self.client = app.test_client()
@@ -19,13 +19,13 @@ class SubscriptionsTestCase(unittest.TestCase):
             db.create_all()
 
     def tearDown(self):
-        """Limpeza após cada teste"""
+        """Limpeza apÃ³s cada teste"""
         with app.app_context():
             db.session.remove()
             db.drop_all()
 
     def test_new_user_gets_trial(self):
-        """Teste de novo usuário recebe trial"""
+        """Teste de novo usuÃ¡rio recebe trial"""
         response = self.client.post('/api/auth/register', 
             json={
                 'email': 'test@example.com',
@@ -39,10 +39,10 @@ class SubscriptionsTestCase(unittest.TestCase):
         self.assertEqual(data['subscription']['plan'], 'pro')
 
     def test_same_device_no_trial(self):
-        """Teste de mesmo dispositivo não recebe trial novamente"""
+        """Teste de mesmo dispositivo nÃ£o recebe trial novamente"""
         device_id = 'test-device-123'
         
-        # Primeiro usuário
+        # Primeiro usuÃ¡rio
         self.client.post('/api/auth/register', 
             json={
                 'email': 'user1@example.com',
@@ -51,7 +51,7 @@ class SubscriptionsTestCase(unittest.TestCase):
                 'device_id': device_id
             })
         
-        # Segundo usuário no mesmo dispositivo
+        # Segundo usuÃ¡rio no mesmo dispositivo
         response = self.client.post('/api/auth/register', 
             json={
                 'email': 'user2@example.com',
@@ -97,7 +97,7 @@ class SubscriptionsTestCase(unittest.TestCase):
         self.assertTrue(data['user']['is_admin'])
 
     def test_subscription_to_dict(self):
-        """Teste de serialização de subscription"""
+        """Teste de serializaÃ§Ã£o de subscription"""
         with app.app_context():
             user = User(email='test@example.com', name='Test')
             user.set_password('senha123456')
@@ -121,6 +121,19 @@ class SubscriptionsTestCase(unittest.TestCase):
             self.assertIsNone(sub_dict['billing_provider'])
             self.assertIsNone(sub_dict['billing_product_id'])
             self.assertFalse(sub_dict['billing_auto_renewing'])
+
+    def test_subscription_to_dict_accepts_legacy_string_expiry(self):
+        """Dados legados nao podem quebrar login ao serializar assinatura."""
+        sub = Subscription(
+            user_id=123,
+            plan='pro',
+            status='trial',
+            expiry_date='2026-05-01T00:00:00+00:00',
+        )
+
+        sub_dict = sub.to_dict()
+
+        self.assertEqual(sub_dict['expires_at'], '2026-05-01T00:00:00+00:00')
 
 
 if __name__ == '__main__':

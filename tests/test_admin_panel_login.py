@@ -92,6 +92,21 @@ class AdminPanelLoginTestCase(unittest.TestCase):
         self.assertEqual(response.status_code, 401)
         self.assertEqual(response.get_json()['error'], 'Email ou senha incorretos')
 
+    def test_user_response_falls_back_when_subscription_lookup_fails(self):
+        with app.app_context():
+            user = User(email='fallback-sub@example.com', name='Fallback Sub')
+            user.set_password('senha123456')
+            db.session.add(user)
+            db.session.commit()
+
+            with patch('models.Subscription.query') as query_mock:
+                query_mock.filter_by.side_effect = RuntimeError('subscription query failed')
+                payload = app_module.user_response(user)
+
+        self.assertEqual(payload['user']['email'], 'fallback-sub@example.com')
+        self.assertEqual(payload['subscription']['plan'], 'free')
+        self.assertEqual(payload['subscription']['status'], 'free')
+
 
 if __name__ == '__main__':
     unittest.main()

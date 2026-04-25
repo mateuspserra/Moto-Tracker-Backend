@@ -465,26 +465,66 @@ def _ensure_panel_admin():
         db.session.commit()
 
 
+def _default_subscription_for_user(user):
+    from models import Subscription
+
+    if user.is_admin:
+        return Subscription(user_id=user.id, plan='pro', status='lifetime', expiry_date=None)
+    return Subscription(user_id=user.id, plan='free', status='free')
+
+
+def _ensure_response_subscription(user):
+    """
+    Monta a assinatura para a resposta de login sem depender do relationship
+    uselist=False. Em produção, dados legados/duplicados ou schema divergente
+    podem fazer `user.subscription` levantar 500 e bloquear login.
+    """
+    from models import Subscription
+
+    try:
+        sub = (
+            Subscription.query
+            .filter_by(user_id=user.id)
+            .order_by(Subscription.id.asc())
+            .first()
+        )
+    except Exception as exc:
+        db.session.rollback()
+        app.logger.exception('[auth] falha ao buscar assinatura no login user_id=%s: %s', user.id, exc)
+        return _default_subscription_for_user(user)
+
+    if not sub:
+        sub = _default_subscription_for_user(user)
+        db.session.add(sub)
+        try:
+            db.session.commit()
+        except Exception as exc:
+            db.session.rollback()
+            app.logger.exception('[auth] falha ao criar assinatura no login user_id=%s: %s', user.id, exc)
+            return _default_subscription_for_user(user)
+        return sub
+
+    if user.is_admin and (sub.plan != 'pro' or sub.status != 'lifetime' or sub.expiry_date is not None):
+        sub.plan = 'pro'
+        sub.status = 'lifetime'
+        sub.expiry_date = None
+        try:
+            db.session.commit()
+        except Exception as exc:
+            db.session.rollback()
+            app.logger.exception('[auth] falha ao atualizar assinatura admin user_id=%s: %s', user.id, exc)
+            return _default_subscription_for_user(user)
+
+    return sub
+
+
 if not _IS_WORKER_PROCESS:
     with app.app_context():
         _ensure_panel_admin()
 
 
 def user_response(user):
-    from models import Subscription
-    sub = user.subscription
-    if not sub:
-        if user.is_admin:
-            sub = Subscription(user_id=user.id, plan='pro', status='lifetime', expiry_date=None)
-        else:
-            sub = Subscription(user_id=user.id, plan='free', status='free')
-        db.session.add(sub)
-        db.session.commit()
-    elif user.is_admin and sub.status != 'lifetime':
-        sub.plan        = 'pro'
-        sub.status      = 'lifetime'
-        sub.expiry_date = None
-        db.session.commit()
+    sub = _ensure_response_subscription(user)
     should_show_trial_modal = bool(
         not user.is_admin
         and sub.status == 'trial'

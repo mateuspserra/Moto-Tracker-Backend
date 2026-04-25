@@ -191,7 +191,7 @@ class Subscription(db.Model):
         return {
             'plan':               self.plan,
             'status':             self.status,
-            'expires_at':         self.expiry_date.isoformat() if self.expiry_date else None,
+            'expires_at':         _to_date_str(self.expiry_date) if self.expiry_date else None,
             'mp_subscription_id': self.mp_subscription_id,
             'billing_provider':   self.billing_provider,
             'billing_product_id': self.billing_product_id,
@@ -260,7 +260,8 @@ class AdminLog(db.Model):
 
     id         = db.Column(db.Integer, primary_key=True)
     admin_id   = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
-    action     = db.Column(db.String(60), nullable=False)   # 'ban','unban','activate_pro','revoke','delete','maintenance_on','maintenance_off','push_sent','impersonate'
+    # 'ban','unban','activate_pro','revoke','delete','maintenance_on','maintenance_off','push_sent','impersonate'
+    action     = db.Column(db.String(60), nullable=False)
     target_id  = db.Column(db.Integer, nullable=True)       # user_id alvo (se aplicável)
     detail     = db.Column(db.String(400), default='')      # detalhes legíveis
     ip         = db.Column(db.String(60), default='')
@@ -312,7 +313,7 @@ class Waitlist(db.Model):
         }
 
 
-# ── ROUND 8: RECEITAS, CUPONS E SUPORTE ─────────────────────────────────────
+# ROUND 8: RECEITAS, CUPONS E SUPORTE
 
 class Coupon(db.Model):
     """Gerenciamento de códigos de desconto para Assinaturas."""
