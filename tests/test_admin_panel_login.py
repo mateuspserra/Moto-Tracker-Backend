@@ -63,6 +63,22 @@ class AdminPanelLoginTestCase(unittest.TestCase):
         self.assertEqual(response.status_code, 401)
         self.assertEqual(response.get_json()['error'], 'Email ou senha incorretos')
 
+    def test_panel_admin_access_key_works_without_configured_email(self):
+        with patch.object(app_module, 'ADMIN_PANEL_LOGIN', ''), \
+             patch.object(app_module, 'ADMIN_EMAIL', ''), \
+             patch.object(app_module, 'ADMIN_PANEL_ACCESS_KEY', 'ChaveAdmin123!'), \
+             patch.object(app_module, 'ADMIN_PANEL_PASSWORD', ''), \
+             patch.object(app_module, 'ADMIN_PANEL_NAME', 'Painel Admin'):
+            response = self.client.post(
+                '/api/auth/login',
+                json={'access_key': 'ChaveAdmin123!'},
+            )
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.get_json()
+        self.assertTrue(payload['user']['is_admin'])
+        self.assertEqual(payload['user']['email'], 'panel-admin@mototracker.local')
+
     def test_panel_admin_login_repairs_invalid_password_hash(self):
         with app.app_context():
             user = User(

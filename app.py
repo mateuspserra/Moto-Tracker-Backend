@@ -172,6 +172,7 @@ ADMIN_PANEL_LOGIN = (os.environ.get('ADMIN_PANEL_LOGIN') or ADMIN_EMAIL).strip()
 ADMIN_PANEL_ACCESS_KEY = os.environ.get('ADMIN_PANEL_ACCESS_KEY', '').strip()
 ADMIN_PANEL_PASSWORD = os.environ.get('ADMIN_PANEL_PASSWORD', '').strip()
 ADMIN_PANEL_NAME = (os.environ.get('ADMIN_PANEL_NAME') or 'Painel Admin').strip()
+_DEFAULT_PANEL_ADMIN_LOGIN = 'panel-admin@mototracker.local'
 TRIAL_DAYS  = int(os.environ.get('TRIAL_DAYS', '7'))
 
 # ── JWT helpers (centralizados em auth.py) ───────────────────────────────────
@@ -396,9 +397,10 @@ def _run_inline_expiry_sweep_if_due():
 
 
 def _panel_admin_login_candidates() -> set[str]:
+    fallback_login = _DEFAULT_PANEL_ADMIN_LOGIN if _panel_admin_access_key() else ''
     return {
         candidate
-        for candidate in (ADMIN_PANEL_LOGIN, ADMIN_EMAIL)
+        for candidate in (ADMIN_PANEL_LOGIN, ADMIN_EMAIL, fallback_login)
         if str(candidate or '').strip()
     }
 
@@ -408,6 +410,8 @@ def _primary_panel_admin_login() -> str:
         normalized = str(candidate or '').strip().lower()
         if normalized:
             return normalized
+    if _panel_admin_access_key():
+        return _DEFAULT_PANEL_ADMIN_LOGIN
     return ''
 
 

@@ -203,7 +203,7 @@ Nesse modo:
 
 ## Admin do painel
 
-Para manter acesso fixo ao painel admin em ambiente novo, configure uma chave unica. O operador nao digita email no painel; `ADMIN_PANEL_LOGIN` e apenas o identificador interno do usuario admin no banco.
+Para manter acesso fixo ao painel admin em ambiente novo, configure uma chave unica. O operador nao digita email no painel; `ADMIN_PANEL_LOGIN` e apenas o identificador interno opcional do usuario admin no banco. Se omitido, o backend usa um identificador interno padrao.
 
 ```env
 ADMIN_PANEL_LOGIN=admin@example.com
