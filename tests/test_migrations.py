@@ -94,3 +94,20 @@ def test_index_migration_avoids_concurrently_inside_alembic_transaction():
     assert any('ix_admin_logs_created_at' in sql for sql in sql_statements)
     assert any('ix_subscriptions_expiry_date' in sql for sql in sql_statements)
     assert any('ix_support_tickets_status' in sql for sql in sql_statements)
+
+
+def test_password_hash_migration_expands_column_to_512():
+    module = _load_migration(
+        'e5f6a7b8c9d0_expand_password_hash_length.py',
+        'migration_e5_password_hash',
+    )
+    bind = _postgres_bind()
+
+    with patch.object(module.op, 'get_bind', return_value=bind), \
+         patch.object(module.op, 'alter_column') as alter_column:
+        module.upgrade()
+
+    alter_column.assert_called_once()
+    _, column_name = alter_column.call_args.args[:2]
+    assert column_name == 'password_hash'
+    assert alter_column.call_args.kwargs['type_'].length == 512
