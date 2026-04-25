@@ -609,25 +609,55 @@ def _cancel_recurring_subscription_before_account_deletion(user):
         )
 
 
-def _delete_account_related_rows(user):
-    from models import AppConfig, DeviceTrial, MaintenanceLog
+def _delete_account_related_rows(user_id: int):
+    from models import AppConfig, DeviceTrial, Entry, Gasto, Goal, MaintenanceLog, Part, Subscription
 
     cleanup_steps = [
         (
             'app_config',
-            lambda: AppConfig.query.filter_by(key=f'assigned_coupon_user_{user.id}').delete(
+            lambda: AppConfig.query.filter_by(key=f'assigned_coupon_user_{user_id}').delete(
                 synchronize_session=False
             ),
         ),
         (
             'maintenance_logs',
-            lambda: MaintenanceLog.query.filter_by(user_id=user.id).delete(
+            lambda: MaintenanceLog.query.filter_by(user_id=user_id).delete(
                 synchronize_session=False
             ),
         ),
         (
             'device_trials',
-            lambda: DeviceTrial.query.filter_by(user_id=user.id).delete(
+            lambda: DeviceTrial.query.filter_by(user_id=user_id).delete(
+                synchronize_session=False
+            ),
+        ),
+        (
+            'entries',
+            lambda: Entry.query.filter_by(user_id=user_id).delete(
+                synchronize_session=False
+            ),
+        ),
+        (
+            'parts',
+            lambda: Part.query.filter_by(user_id=user_id).delete(
+                synchronize_session=False
+            ),
+        ),
+        (
+            'gastos',
+            lambda: Gasto.query.filter_by(user_id=user_id).delete(
+                synchronize_session=False
+            ),
+        ),
+        (
+            'goals',
+            lambda: Goal.query.filter_by(user_id=user_id).delete(
+                synchronize_session=False
+            ),
+        ),
+        (
+            'subscriptions',
+            lambda: Subscription.query.filter_by(user_id=user_id).delete(
                 synchronize_session=False
             ),
         ),
@@ -640,7 +670,7 @@ def _delete_account_related_rows(user):
             db.session.rollback()
             app.logger.warning(
                 '[ACCOUNT_DELETE] Limpeza auxiliar ignorada user_id=%s tabela=%s erro=%s',
-                user.id,
+                user_id,
                 label,
                 exc,
             )
@@ -1188,19 +1218,30 @@ def api_me():
             if not _safe_check_password(user, password, 'account-delete'):
                 return jsonify({'error': 'Senha atual incorreta.'}), 400
 
+        user_id = user.id
         try:
-            _cancel_recurring_subscription_before_account_deletion(user)
-            _delete_account_related_rows(user)
-            db.session.delete(user)
+            try:
+                _cancel_recurring_subscription_before_account_deletion(user)
+            except RuntimeError:
+                raise
+            except Exception as exc:
+                db.session.rollback()
+                app.logger.warning(
+                    '[ACCOUNT_DELETE] Verificacao de assinatura recorrente ignorada user_id=%s erro=%s',
+                    user_id,
+                    exc,
+                )
+            _delete_account_related_rows(user_id)
+            User.query.filter_by(id=user_id).delete(synchronize_session=False)
             db.session.commit()
-            app.logger.info('[ACCOUNT_DELETE] Conta excluida com sucesso: user_id=%s', user.id)
+            app.logger.info('[ACCOUNT_DELETE] Conta excluida com sucesso: user_id=%s', user_id)
             return jsonify({'ok': True, 'message': 'Conta excluida com sucesso.'})
         except RuntimeError as exc:
             db.session.rollback()
             return jsonify({'error': str(exc)}), 409
         except Exception:
             db.session.rollback()
-            app.logger.exception('[ACCOUNT_DELETE] Falha inesperada ao excluir conta: user_id=%s', user.id)
+            app.logger.exception('[ACCOUNT_DELETE] Falha inesperada ao excluir conta: user_id=%s', user_id)
             return jsonify({'error': 'Nao foi possivel excluir sua conta agora.'}), 500
 
     from models import Subscription
