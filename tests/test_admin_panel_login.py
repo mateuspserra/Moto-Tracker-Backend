@@ -138,6 +138,45 @@ class AdminPanelLoginTestCase(unittest.TestCase):
         self.assertTrue(payload['user']['is_admin'])
         self.assertEqual(payload['user']['email'], 'mateus@painel.com')
 
+    def test_access_key_can_match_existing_admin_password_when_env_key_is_missing(self):
+        with app.app_context():
+            user = User(
+                email='existing-admin@example.com',
+                name='Existing Admin',
+                is_admin=True,
+                auth_provider='email',
+            )
+            user.set_password('Mateus1410@')
+            db.session.add(user)
+            db.session.commit()
+
+        with patch.object(app_module, 'ADMIN_PANEL_LOGIN', ''), \
+             patch.object(app_module, 'ADMIN_EMAIL', ''), \
+             patch.object(app_module, 'ADMIN_PANEL_ACCESS_KEY', ''), \
+             patch.object(app_module, 'ADMIN_PANEL_PASSWORD', ''):
+            response = self.client.post(
+                '/api/auth/login',
+                json={'access_key': 'Mateus1410@'},
+            )
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.get_json()
+        self.assertTrue(payload['user']['is_admin'])
+        self.assertEqual(payload['user']['email'], 'existing-admin@example.com')
+
+    def test_missing_panel_key_does_not_bootstrap_admin_from_arbitrary_key(self):
+        with patch.object(app_module, 'ADMIN_PANEL_LOGIN', ''), \
+             patch.object(app_module, 'ADMIN_EMAIL', ''), \
+             patch.object(app_module, 'ADMIN_PANEL_ACCESS_KEY', ''), \
+             patch.object(app_module, 'ADMIN_PANEL_PASSWORD', ''):
+            response = self.client.post(
+                '/api/auth/login',
+                json={'access_key': 'Mateus1410@'},
+            )
+
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.get_json()['error'], 'Painel administrativo nao configurado.')
+
     def test_regular_login_with_invalid_password_hash_returns_401_not_500(self):
         with app.app_context():
             user = User(

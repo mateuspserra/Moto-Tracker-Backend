@@ -449,6 +449,16 @@ def _safe_check_password(user, password: str, context: str = 'auth') -> bool:
         return False
 
 
+def _find_existing_panel_admin_by_password(access_key: str):
+    if _IS_WORKER_PROCESS or _panel_admin_access_key():
+        return None
+    candidates = User.query.filter_by(is_admin=True).order_by(User.id.asc()).all()
+    for candidate in candidates:
+        if _safe_check_password(candidate, access_key, 'panel-existing-admin-password'):
+            return candidate
+    return None
+
+
 def _ensure_panel_admin(login_value: str = ''):
     """
     Garante que o admin do painel exista no banco do ambiente novo.
@@ -788,8 +798,19 @@ def login():
         except ValueError as e:
             return jsonify({'error': str(e)}), 400
 
+        configured_access_key = _panel_admin_access_key()
+        if not configured_access_key:
+            existing_admin = _find_existing_panel_admin_by_password(access_key)
+            if existing_admin:
+                _clear_rate_limit('login_subject', 'panel-admin-key')
+                return jsonify(user_response(existing_admin))
+            if not _check_rate_limit('login_subject', 'panel-admin-key', fail_closed=True):
+                return jsonify({'error': 'Muitas tentativas. Aguarde alguns minutos e tente novamente.'}), 429
+            app.logger.error('[auth.login] painel admin sem ADMIN_PANEL_ACCESS_KEY e sem admin existente compativel')
+            return jsonify({'error': 'Painel administrativo nao configurado.'}), 503
+
         email = _primary_panel_admin_login()
-        if not email or not _panel_admin_access_key():
+        if not email:
             app.logger.error('[auth.login] painel admin sem ADMIN_PANEL_LOGIN/ADMIN_PANEL_ACCESS_KEY configurado')
             return jsonify({'error': 'Painel administrativo nao configurado.'}), 503
 
