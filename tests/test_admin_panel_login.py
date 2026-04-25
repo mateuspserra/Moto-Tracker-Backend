@@ -164,6 +164,34 @@ class AdminPanelLoginTestCase(unittest.TestCase):
         self.assertTrue(payload['user']['is_admin'])
         self.assertEqual(payload['user']['email'], 'existing-admin@example.com')
 
+    def test_existing_admin_password_fallback_does_not_depend_on_subscription_lookup(self):
+        with app.app_context():
+            user = User(
+                email='legacy-admin@example.com',
+                name='Legacy Admin',
+                is_admin=True,
+                auth_provider='email',
+            )
+            user.set_password('Mateus1410@')
+            db.session.add(user)
+            db.session.commit()
+
+        with patch.object(app_module, 'ADMIN_PANEL_LOGIN', ''), \
+             patch.object(app_module, 'ADMIN_EMAIL', ''), \
+             patch.object(app_module, 'ADMIN_PANEL_ACCESS_KEY', ''), \
+             patch.object(app_module, 'ADMIN_PANEL_PASSWORD', ''), \
+             patch.object(app_module, '_ensure_response_subscription', side_effect=RuntimeError('legacy schema')):
+            response = self.client.post(
+                '/api/auth/login',
+                json={'access_key': 'Mateus1410@'},
+            )
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.get_json()
+        self.assertTrue(payload['user']['is_admin'])
+        self.assertEqual(payload['subscription']['plan'], 'pro')
+        self.assertEqual(payload['subscription']['status'], 'lifetime')
+
     def test_missing_panel_key_does_not_bootstrap_admin_from_arbitrary_key(self):
         with patch.object(app_module, 'ADMIN_PANEL_LOGIN', ''), \
              patch.object(app_module, 'ADMIN_EMAIL', ''), \

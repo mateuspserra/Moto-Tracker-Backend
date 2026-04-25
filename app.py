@@ -459,6 +459,33 @@ def _find_existing_panel_admin_by_password(access_key: str):
     return None
 
 
+def _existing_panel_admin_response(user):
+    return {
+        'token': make_token(user.id, is_admin=True),
+        'user': {
+            'id': user.id,
+            'public_id': getattr(user, 'public_id', f'MT-{int(user.id):05d}'),
+            'email': str(getattr(user, 'email', '') or ''),
+            'name': str(getattr(user, 'name', '') or ADMIN_PANEL_NAME or 'Painel Admin'),
+            'is_admin': True,
+            'auth_provider': str(getattr(user, 'auth_provider', '') or 'email'),
+            'google_linked': bool(getattr(user, 'google_linked', False)),
+            'google_email': getattr(user, 'google_email', None),
+        },
+        'subscription': {
+            'plan': 'pro',
+            'status': 'lifetime',
+            'expires_at': None,
+            'mp_subscription_id': None,
+            'billing_provider': None,
+            'billing_product_id': None,
+            'billing_auto_renewing': False,
+        },
+        'is_new_user': False,
+        'should_show_trial_modal': False,
+    }
+
+
 def _ensure_panel_admin(login_value: str = ''):
     """
     Garante que o admin do painel exista no banco do ambiente novo.
@@ -803,7 +830,7 @@ def login():
             existing_admin = _find_existing_panel_admin_by_password(access_key)
             if existing_admin:
                 _clear_rate_limit('login_subject', 'panel-admin-key')
-                return jsonify(user_response(existing_admin))
+                return jsonify(_existing_panel_admin_response(existing_admin))
             if not _check_rate_limit('login_subject', 'panel-admin-key', fail_closed=True):
                 return jsonify({'error': 'Muitas tentativas. Aguarde alguns minutos e tente novamente.'}), 429
             app.logger.error('[auth.login] painel admin sem ADMIN_PANEL_ACCESS_KEY e sem admin existente compativel')
