@@ -612,11 +612,38 @@ def _cancel_recurring_subscription_before_account_deletion(user):
 def _delete_account_related_rows(user):
     from models import AppConfig, DeviceTrial, MaintenanceLog
 
-    MaintenanceLog.query.filter_by(user_id=user.id).delete(synchronize_session=False)
-    DeviceTrial.query.filter_by(user_id=user.id).delete(synchronize_session=False)
-    AppConfig.query.filter_by(key=f'assigned_coupon_user_{user.id}').delete(
-        synchronize_session=False
-    )
+    cleanup_steps = [
+        (
+            'app_config',
+            lambda: AppConfig.query.filter_by(key=f'assigned_coupon_user_{user.id}').delete(
+                synchronize_session=False
+            ),
+        ),
+        (
+            'maintenance_logs',
+            lambda: MaintenanceLog.query.filter_by(user_id=user.id).delete(
+                synchronize_session=False
+            ),
+        ),
+        (
+            'device_trials',
+            lambda: DeviceTrial.query.filter_by(user_id=user.id).delete(
+                synchronize_session=False
+            ),
+        ),
+    ]
+
+    for label, cleanup in cleanup_steps:
+        try:
+            cleanup()
+        except Exception as exc:
+            db.session.rollback()
+            app.logger.warning(
+                '[ACCOUNT_DELETE] Limpeza auxiliar ignorada user_id=%s tabela=%s erro=%s',
+                user.id,
+                label,
+                exc,
+            )
 
 
 def _reject_impersonated_session(action_label: str):
