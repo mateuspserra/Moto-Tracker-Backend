@@ -326,10 +326,11 @@ class JwtSecretFallbackTestCase(unittest.TestCase):
 
     def test_impersonation_token_cannot_refresh(self):
         admin_token = make_token(self.admin_user_id, is_admin=True)
-        impersonate_response = self.client.post(
-            f'/api/admin/users/{self.user_id}/impersonate',
-            headers={'Authorization': f'Bearer {admin_token}'},
-        )
+        with patch.dict(os.environ, {'ADMIN_ENABLE_IMPERSONATION': 'true'}, clear=False):
+            impersonate_response = self.client.post(
+                f'/api/admin/users/{self.user_id}/impersonate',
+                headers={'Authorization': f'Bearer {admin_token}'},
+            )
         self.assertEqual(impersonate_response.status_code, 200)
         impersonation_token = impersonate_response.get_json()['token']
 
@@ -342,10 +343,11 @@ class JwtSecretFallbackTestCase(unittest.TestCase):
 
     def test_impersonation_token_cannot_change_password(self):
         admin_token = make_token(self.admin_user_id, is_admin=True)
-        impersonate_response = self.client.post(
-            f'/api/admin/users/{self.user_id}/impersonate',
-            headers={'Authorization': f'Bearer {admin_token}'},
-        )
+        with patch.dict(os.environ, {'ADMIN_ENABLE_IMPERSONATION': 'true'}, clear=False):
+            impersonate_response = self.client.post(
+                f'/api/admin/users/{self.user_id}/impersonate',
+                headers={'Authorization': f'Bearer {admin_token}'},
+            )
         self.assertEqual(impersonate_response.status_code, 200)
         impersonation_token = impersonate_response.get_json()['token']
 

@@ -43,8 +43,17 @@ class AdminReleaseWorkflowRoutingTestCase(unittest.TestCase):
             )
             admin.set_password('123456')
             db.session.add(admin)
+            user = User(
+                email='user@test.com',
+                name='User',
+                is_admin=False,
+                auth_provider='email',
+            )
+            user.set_password('123456')
+            db.session.add(user)
             db.session.commit()
             self.admin_id = admin.id
+            self.user_id = user.id
 
     def tearDown(self):
         with app.app_context():
@@ -166,6 +175,32 @@ class AdminReleaseWorkflowRoutingTestCase(unittest.TestCase):
         self.assertEqual(len(requests), 2)
         self.assertIn('/repos/owner/repo/actions/workflows/eas-production.yml/dispatches', requests[0])
         self.assertEqual(requests[1], redirect_url)
+
+    def test_ops_summary_exposes_release_guardrails(self):
+        response = self.client.get(
+            '/api/admin/ops-summary',
+            headers=self._auth_headers(),
+        )
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.get_json()
+        self.assertFalse(payload['release']['ota_enabled'])
+        self.assertEqual(payload['release']['mode'], 'play_store_aab')
+        self.assertEqual(
+            payload['release']['expected_android_upload_sha1'],
+            '34:DD:84:FE:CE:56:E4:A4:42:F9:9B:D1:A7:FE:9C:96:7A:69:99:A9',
+        )
+        self.assertFalse(payload['security']['impersonation_enabled'])
+
+    def test_impersonation_is_disabled_by_default(self):
+        with patch.dict(os.environ, {'ADMIN_ENABLE_IMPERSONATION': ''}, clear=False):
+            response = self.client.post(
+                f'/api/admin/users/{self.user_id}/impersonate',
+                headers=self._auth_headers(),
+            )
+
+        self.assertEqual(response.status_code, 403)
+        self.assertIn('Impersonacao desativada', response.get_json()['error'])
 
 
 if __name__ == '__main__':

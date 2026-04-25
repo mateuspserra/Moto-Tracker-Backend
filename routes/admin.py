@@ -3,7 +3,7 @@ routes/admin.py — Super Admin API (versão unificada definitiva)
 Todas as rotas exigem is_admin=True no JWT via @jwt_required.
 
 Features:
-  - stats, growth, users, subscriptions, ban, delete, impersonate
+  - stats, growth, users, subscriptions, ban, delete, impersonate gated by env
   - push notifications (Expo)
   - maintenance mode & app config
   - admin activity logs
@@ -24,7 +24,7 @@ from datetime import datetime, timezone, date, timedelta
 from flask import Blueprint, jsonify, request, current_app, Response, stream_with_context
 from models import db, User, Subscription, Entry, Gasto, MaintenanceLog, DeviceTrial, AdminLog, AppConfig, Coupon, EmailCampaign, SupportTicket, TicketMessage
 from sqlalchemy.orm import selectinload
-from sqlalchemy import func
+from sqlalchemy import func, text
 
 # Importar Waitlist apenas se o modelo existir (compatibilidade)
 try:
@@ -263,6 +263,82 @@ def _workflow_action_from_run(run):
     if 'update' in title or 'ota' in title:
         return 'update'
     return ''
+
+
+def _expected_android_upload_sha1():
+    return str(
+        os.environ.get(
+            'EXPECTED_ANDROID_UPLOAD_SHA1',
+            '34:DD:84:FE:CE:56:E4:A4:42:F9:9B:D1:A7:FE:9C:96:7A:69:99:A9',
+        ) or ''
+    ).strip()
+
+
+def _admin_feature_flags():
+    impersonation_enabled = str(
+        os.environ.get('ADMIN_ENABLE_IMPERSONATION', '')
+    ).strip().lower() in ('1', 'true', 'yes', 'on')
+    return {
+        'play_store_only': True,
+        'ota_enabled': False,
+        'impersonation_enabled': impersonation_enabled,
+    }
+
+
+def _admin_ops_check_database():
+    try:
+        db.session.execute(text('SELECT 1'))
+        return {'status': 'ok', 'message': 'Banco respondendo'}
+    except Exception as exc:
+        db.session.rollback()
+        current_app.logger.warning('[admin.ops] banco indisponivel: %s', exc)
+        return {'status': 'error', 'message': 'Banco indisponivel'}
+
+
+def _admin_ops_check_redis():
+    try:
+        import redis
+        broker_url = os.environ.get('REDIS_URL', 'redis://localhost:6379/0')
+        client = redis.from_url(broker_url, socket_timeout=1)
+        client.ping()
+        return {'status': 'ok', 'message': 'Redis respondendo'}
+    except Exception as exc:
+        current_app.logger.warning('[admin.ops] redis indisponivel: %s', exc)
+        return {'status': 'degraded', 'message': 'Redis indisponivel ou nao configurado'}
+
+
+def _latest_production_build_summary():
+    github_token, _ = _get_github_actions_token()
+    if not github_token:
+        return {'status': 'unknown', 'message': 'Token GitHub ausente'}
+
+    try:
+        runs = _fetch_workflow_runs(
+            _github_repo(),
+            github_token,
+            [_release_target('production')['workflow']],
+            per_page=5,
+        )
+        build_runs = [
+            run for run in runs
+            if _workflow_action_from_run(run) == 'build'
+        ]
+        latest = build_runs[0] if build_runs else None
+        if not latest:
+            return {'status': 'unknown', 'message': 'Nenhum build AAB encontrado'}
+
+        return {
+            'id': str(latest.get('id') or ''),
+            'status': latest.get('status') or 'unknown',
+            'conclusion': latest.get('conclusion'),
+            'created_at': latest.get('created_at'),
+            'updated_at': latest.get('updated_at'),
+            'url': latest.get('html_url'),
+            'workflow': latest.get('_workflow'),
+        }
+    except Exception as exc:
+        current_app.logger.warning('[admin.ops] falha ao buscar workflow: %s', exc)
+        return {'status': 'unknown', 'message': 'Nao foi possivel consultar GitHub Actions'}
 
 
 def _github_api_request(url, github_token, method='GET', payload=None, timeout=15, max_redirects=1):
@@ -530,6 +606,164 @@ def admin_stats():
             'trial':      trial_users,
             'pro':        active_paid,
         }
+    })
+
+
+@admin_bp.route('/api/admin/ops-summary')
+@jwt_required
+def admin_ops_summary():
+    _, err = _require_admin()
+    if err: return err
+
+    now = datetime.now(timezone.utc)
+    day_ago = now - timedelta(days=1)
+    week_ago = now - timedelta(days=7)
+
+    db_check = _admin_ops_check_database()
+    redis_check = _admin_ops_check_redis()
+    flags = _admin_feature_flags()
+
+    total_users = _safe_metric('ops_total_users', 0, lambda: User.query.count())
+    new_24h = _safe_metric(
+        'ops_new_24h',
+        0,
+        lambda: User.query.filter(User.created_at >= day_ago).count(),
+    )
+    trial_users = _safe_metric(
+        'ops_trial_users',
+        0,
+        lambda: Subscription.query.filter_by(status='trial').count(),
+    )
+    active_paid = _safe_metric(
+        'ops_active_paid',
+        0,
+        lambda: Subscription.query.filter_by(plan='pro', status='active').count(),
+    )
+    expired_users = _safe_metric(
+        'ops_expired_users',
+        0,
+        lambda: Subscription.query.filter_by(status='expired').count(),
+    )
+    subscriptionless_users = _safe_metric(
+        'ops_subscriptionless_users',
+        0,
+        lambda: User.query.outerjoin(Subscription).filter(Subscription.id == None).count(),
+    )
+    support_open = _safe_metric(
+        'ops_support_open',
+        0,
+        lambda: SupportTicket.query.filter_by(status='open').count(),
+    )
+    support_replied = _safe_metric(
+        'ops_support_replied',
+        0,
+        lambda: SupportTicket.query.filter_by(status='replied').count(),
+    )
+    support_stale = _safe_metric(
+        'ops_support_stale',
+        0,
+        lambda: SupportTicket.query.filter(
+            SupportTicket.status.in_(['open', 'replied']),
+            SupportTicket.updated_at < day_ago,
+        ).count(),
+    )
+    recent_500_logs = _safe_metric(
+        'ops_recent_500_logs',
+        0,
+        lambda: AdminLog.query.filter(
+            AdminLog.created_at >= day_ago,
+            AdminLog.detail.ilike('%500%'),
+        ).count(),
+    )
+    destructive_logs_7d = _safe_metric(
+        'ops_destructive_logs_7d',
+        0,
+        lambda: AdminLog.query.filter(
+            AdminLog.created_at >= week_ago,
+            AdminLog.action.in_(['delete', 'ban', 'unban', 'revoke', 'reset_password']),
+        ).count(),
+    )
+
+    latest_logs = _safe_metric(
+        'ops_latest_logs',
+        [],
+        lambda: [
+            row.to_dict()
+            for row in AdminLog.query.order_by(AdminLog.created_at.desc()).limit(5).all()
+        ],
+    )
+
+    github_token, _ = _get_github_actions_token()
+    github_config = {
+        'configured': bool(github_token),
+        'repo': _github_repo(),
+        'production_workflow': _release_target('production')['workflow'],
+    }
+
+    release = {
+        'mode': 'play_store_aab',
+        'ota_enabled': False,
+        'app_version': _normalize_semver(
+            _get_config('app_version', os.environ.get('APP_VERSION', '1.0.1')),
+            '1.0.1',
+        ),
+        'expected_android_upload_sha1': _expected_android_upload_sha1(),
+        'latest_build': _latest_production_build_summary(),
+    }
+
+    alerts = []
+    if db_check['status'] != 'ok':
+        alerts.append({'severity': 'critical', 'title': 'Banco indisponivel', 'detail': db_check['message']})
+    if redis_check['status'] != 'ok':
+        alerts.append({'severity': 'high', 'title': 'Redis/Celery degradado', 'detail': redis_check['message']})
+    if not github_config['configured']:
+        alerts.append({'severity': 'high', 'title': 'GitHub Actions sem token', 'detail': 'Build AAB pelo painel nao pode ser disparado.'})
+    if subscriptionless_users > 0:
+        alerts.append({'severity': 'high', 'title': 'Usuarios sem assinatura', 'detail': f'{subscriptionless_users} usuario(s) sem registro em subscriptions.'})
+    if support_open > 0:
+        alerts.append({'severity': 'medium', 'title': 'Chamados abertos', 'detail': f'{support_open} chamado(s) aguardando resposta.'})
+    if support_stale > 0:
+        alerts.append({'severity': 'medium', 'title': 'Suporte parado ha mais de 24h', 'detail': f'{support_stale} chamado(s) ativo(s) sem atualizacao recente.'})
+    if recent_500_logs > 0:
+        alerts.append({'severity': 'medium', 'title': 'Erros 500 recentes', 'detail': f'{recent_500_logs} ocorrencia(s) nos logs administrativos.'})
+    if flags['impersonation_enabled']:
+        alerts.append({'severity': 'medium', 'title': 'Impersonacao habilitada', 'detail': 'Desabilite ADMIN_ENABLE_IMPERSONATION apos diagnostico.'})
+
+    return jsonify({
+        'ok': db_check['status'] == 'ok',
+        'generated_at': now.isoformat(),
+        'checks': {
+            'database': db_check,
+            'redis': redis_check,
+            'github_actions': {
+                'status': 'ok' if github_config['configured'] else 'error',
+                'message': 'Token configurado' if github_config['configured'] else 'Token ausente',
+            },
+        },
+        'release': release,
+        'users': {
+            'total': total_users,
+            'new_24h': new_24h,
+            'without_subscription': subscriptionless_users,
+        },
+        'subscriptions': {
+            'active_paid': active_paid,
+            'trial': trial_users,
+            'expired': expired_users,
+        },
+        'support': {
+            'open': support_open,
+            'replied': support_replied,
+            'active': support_open + support_replied,
+            'stale_24h': support_stale,
+        },
+        'security': {
+            **flags,
+            'destructive_actions_7d': destructive_logs_7d,
+        },
+        'github': github_config,
+        'recent_admin_logs': latest_logs,
+        'alerts': alerts,
     })
 
 
@@ -869,6 +1103,12 @@ def admin_delete_user(uid):
 def admin_impersonate(uid):
     admin, err = _require_admin()
     if err: return err
+
+    if not _admin_feature_flags()['impersonation_enabled']:
+        _log(admin, 'impersonate_blocked', target_id=uid, detail='Tentativa bloqueada: impersonacao desativada')
+        return jsonify({
+            'error': 'Impersonacao desativada. Habilite ADMIN_ENABLE_IMPERSONATION=true somente durante diagnostico controlado.'
+        }), 403
 
     target = db.session.get(User, uid)
     if not target: return jsonify({'error': 'Usuário não encontrado'}), 404
