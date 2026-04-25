@@ -158,6 +158,32 @@ migrate = Migrate(app, db)
 
 # _ensure_google_auth_columns removida — colunas já existem e são gerenciadas pelo Flask-Migrate
 
+def _ensure_postgres_legacy_schema_columns():
+    if _IS_WORKER_PROCESS or not DATABASE_URL.startswith('postgresql+'):
+        return
+
+    statements = [
+        "ALTER TABLE IF EXISTS subscriptions ADD COLUMN IF NOT EXISTS billing_provider VARCHAR(40)",
+        "ALTER TABLE IF EXISTS subscriptions ADD COLUMN IF NOT EXISTS billing_product_id VARCHAR(120)",
+        "ALTER TABLE IF EXISTS subscriptions ADD COLUMN IF NOT EXISTS billing_purchase_token VARCHAR(255)",
+        "ALTER TABLE IF EXISTS subscriptions ADD COLUMN IF NOT EXISTS billing_order_id VARCHAR(120)",
+        "ALTER TABLE IF EXISTS subscriptions ADD COLUMN IF NOT EXISTS billing_auto_renewing BOOLEAN DEFAULT FALSE",
+        "ALTER TABLE IF EXISTS subscriptions ADD COLUMN IF NOT EXISTS last_payment_date DATE",
+        "ALTER TABLE IF EXISTS subscriptions ADD COLUMN IF NOT EXISTS created_at TIMESTAMP",
+    ]
+    try:
+        for statement in statements:
+            db.session.execute(text(statement))
+        db.session.commit()
+    except Exception as exc:
+        db.session.rollback()
+        app.logger.exception('[startup] falha ao compatibilizar schema legado: %s', exc)
+
+
+if not _IS_WORKER_PROCESS:
+    with app.app_context():
+        _ensure_postgres_legacy_schema_columns()
+
 celery_app = celery_init_app(app)
 
 celery_app.conf.beat_schedule = {
