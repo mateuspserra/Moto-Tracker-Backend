@@ -22,7 +22,22 @@ import re
 import urllib.request
 from datetime import datetime, timezone, date, timedelta
 from flask import Blueprint, jsonify, request, current_app, Response, stream_with_context
-from models import db, User, Subscription, Entry, Gasto, MaintenanceLog, DeviceTrial, AdminLog, AppConfig, Coupon, EmailCampaign, SupportTicket, TicketMessage
+from models import (
+    AdminLog,
+    AppConfig,
+    Coupon,
+    DeviceTrial,
+    EmailCampaign,
+    Entry,
+    Gasto,
+    Goal,
+    MaintenanceLog,
+    Subscription,
+    SupportTicket,
+    TicketMessage,
+    User,
+    db,
+)
 from sqlalchemy.orm import selectinload
 from sqlalchemy import func, text
 
@@ -33,7 +48,8 @@ try:
 except ImportError:
     _HAS_WAITLIST = False
 
-from auth import current_user, jwt_required, make_token
+from auth import current_token_payload, current_user, jwt_required, make_token
+from schemas import parse_date, safe_float
 
 admin_bp = Blueprint('admin', __name__)
 
@@ -44,6 +60,8 @@ def _require_admin():
     user = current_user()
     if not user:
         return None, (jsonify({'error': 'Usuário não encontrado'}), 404)
+    if current_token_payload().get('support_session'):
+        return None, (jsonify({'error': 'Sessao de suporte nao pode acessar esta rota administrativa.'}), 403)
     if not user.is_admin:
         return None, (jsonify({'error': 'Acesso negado — apenas super admins'}), 403)
     return user, None
@@ -126,6 +144,115 @@ def _set_config(key, value):
         row = AppConfig(key=key, value=str(value))
         db.session.add(row)
     db.session.commit()
+
+
+_INTERNAL_ACCOUNTS_CONFIG_KEY = 'admin_internal_account_ids'
+
+
+def _json_int_set(raw):
+    try:
+        values = json.loads(raw or '[]')
+    except Exception:
+        values = []
+    result = set()
+    for value in values if isinstance(values, list) else []:
+        try:
+            result.add(int(value))
+        except Exception:
+            continue
+    return result
+
+
+def _csv_int_set(raw):
+    result = set()
+    for value in str(raw or '').split(','):
+        value = value.strip()
+        if not value:
+            continue
+        try:
+            result.add(int(value))
+        except Exception:
+            continue
+    return result
+
+
+def _stored_internal_account_ids():
+    row = db.session.get(AppConfig, _INTERNAL_ACCOUNTS_CONFIG_KEY)
+    return _json_int_set(row.value if row else '[]')
+
+
+def _internal_account_ids():
+    ids = _stored_internal_account_ids()
+    ids.update(_csv_int_set(os.environ.get('ADMIN_INTERNAL_USER_IDS', '')))
+    ids.update(_csv_int_set(os.environ.get('ADMIN_INTERNAL_ACCOUNT_IDS', '')))
+    return ids
+
+
+def _internal_account_emails():
+    raw = os.environ.get('ADMIN_INTERNAL_ACCOUNT_EMAILS', '')
+    return {part.strip().lower() for part in raw.split(',') if part.strip()}
+
+
+def _is_internal_account(user):
+    if not user:
+        return False
+    if user.is_admin:
+        return True
+    if user.id in _internal_account_ids():
+        return True
+    return (user.email or '').strip().lower() in _internal_account_emails()
+
+
+def _set_internal_account(user_id, enabled):
+    ids = _stored_internal_account_ids()
+    if enabled:
+        ids.add(int(user_id))
+    else:
+        ids.discard(int(user_id))
+    _set_config(_INTERNAL_ACCOUNTS_CONFIG_KEY, json.dumps(sorted(ids)))
+
+
+def _support_user_summary(user):
+    sub = user.subscription
+    return {
+        'id': user.id,
+        'public_id': user.public_id,
+        'email': user.email,
+        'name': user.name,
+        'is_admin': bool(user.is_admin),
+        'is_internal_account': _is_internal_account(user),
+        'created_at': user.created_at.isoformat() if user.created_at else None,
+        'subscription': {
+            'plan': sub.plan if sub else 'free',
+            'status': sub.status if sub else 'free',
+            'expires_at': sub.expiry_date.isoformat() if sub and sub.expiry_date else None,
+        },
+    }
+
+
+def _require_support_session(write=False):
+    admin = current_user()
+    if not admin:
+        return None, None, None, (jsonify({'error': 'Administrador nao encontrado'}), 404)
+    if not admin.is_admin:
+        return None, None, None, (jsonify({'error': 'Acesso administrativo ausente.'}), 403)
+
+    payload = current_token_payload()
+    if not payload.get('support_session'):
+        return None, None, None, (jsonify({'error': 'Sessao de suporte ausente.'}), 403)
+
+    try:
+        target_id = int(payload.get('support_target_user_id') or 0)
+    except Exception:
+        target_id = 0
+    target = db.session.get(User, target_id)
+    if not target:
+        return None, None, None, (jsonify({'error': 'Usuario alvo nao encontrado'}), 404)
+
+    if write and not bool(payload.get('support_write')):
+        return None, None, None, (jsonify({'error': 'Sessao de suporte somente leitura.'}), 403)
+
+    return admin, target, payload, None
 
 
 def _safe_metric(label, default, fn):
@@ -949,6 +1076,7 @@ def admin_list_users():
         result.append({
             'id': u.id, 'public_id': u.public_id, 'email': u.email,
             'name': u.name, 'is_admin': u.is_admin, 'push_token': bool(u.push_token),
+            'is_internal_account': _is_internal_account(u),
             'created_at': u.created_at.isoformat() if u.created_at else None,
             'tickets_count': int(ticket_counts.get(u.id, 0) or 0),
             'admin_actions_count': int(admin_action_counts.get(u.id, 0) or 0),
@@ -986,6 +1114,7 @@ def admin_user_detail(uid):
     return jsonify({
         'id': u.id, 'public_id': u.public_id, 'email': u.email,
         'name': u.name, 'is_admin': u.is_admin, 'push_token': bool(u.push_token),
+        'is_internal_account': _is_internal_account(u),
         'created_at': u.created_at.isoformat() if u.created_at else None,
         'subscription': {
             'plan':     sub.plan     if sub else 'free',
@@ -1001,6 +1130,259 @@ def admin_user_detail(uid):
         'latest_ticket': latest_ticket.to_dict() if latest_ticket else None,
         'latest_admin_action': latest_admin_action.to_dict() if latest_admin_action else None,
     })
+
+
+# ---- Espelho seguro do app / suporte ----
+
+@admin_bp.route('/api/admin/users/<int:uid>/internal-account', methods=['POST'])
+@jwt_required
+def admin_set_internal_account(uid):
+    admin, err = _require_admin()
+    if err:
+        return err
+
+    target = db.session.get(User, uid)
+    if not target:
+        return jsonify({'error': 'Usuario nao encontrado'}), 404
+
+    enabled = bool((request.get_json(silent=True) or {}).get('internal'))
+    _set_internal_account(uid, enabled)
+    _log(
+        admin,
+        'internal_account_enable' if enabled else 'internal_account_disable',
+        target_id=uid,
+        detail=f'Conta interna {"ativada" if enabled else "desativada"} para {target.email}',
+    )
+    return jsonify({
+        'ok': True,
+        'user': _support_user_summary(target),
+        'is_internal_account': _is_internal_account(target),
+    })
+
+
+@admin_bp.route('/api/admin/support-sessions', methods=['POST'])
+@jwt_required
+def admin_create_support_session():
+    admin, err = _require_admin()
+    if err:
+        return err
+
+    data = request.get_json(silent=True) or {}
+    try:
+        target_id = int(data.get('user_id') or 0)
+    except Exception:
+        target_id = 0
+    reason = str(data.get('reason') or '').strip()
+    ticket_id = str(data.get('ticket_id') or '').strip()
+
+    if target_id < 1:
+        return jsonify({'error': 'Usuario alvo invalido'}), 400
+    if len(reason) < 4:
+        return jsonify({'error': 'Informe um motivo para abrir o espelho do app.'}), 400
+
+    target = db.session.get(User, target_id)
+    if not target:
+        return jsonify({'error': 'Usuario nao encontrado'}), 404
+
+    is_internal = _is_internal_account(target)
+    expires_in = timedelta(minutes=15)
+    expires_at = datetime.now(timezone.utc) + expires_in
+    token = make_token(
+        admin.id,
+        is_admin=True,
+        expires_in=expires_in,
+        extra_claims={
+            'support_session': True,
+            'support_target_user_id': target.id,
+            'support_mode': 'internal' if is_internal else 'support',
+            'support_write': bool(is_internal),
+            'support_reason': reason[:120],
+            'support_ticket_id': ticket_id[:40],
+        },
+    )
+    _log(
+        admin,
+        'support_session_open',
+        target_id=target.id,
+        detail=f'Modo {"internal" if is_internal else "support"} para {target.email}; motivo={reason[:120]}',
+    )
+    return jsonify({
+        'ok': True,
+        'token': token,
+        'expires_at': expires_at.isoformat(),
+        'expires_in_seconds': int(expires_in.total_seconds()),
+        'mode': 'internal' if is_internal else 'support',
+        'read_only': not is_internal,
+        'write_allowed': bool(is_internal),
+        'user': _support_user_summary(target),
+    })
+
+
+@admin_bp.route('/api/admin/support-sessions/snapshot')
+@jwt_required
+def admin_support_session_snapshot():
+    _, target, payload, err = _require_support_session()
+    if err:
+        return err
+
+    since = date.today() - timedelta(days=30)
+    entry_totals = (
+        db.session.query(
+            func.coalesce(func.sum(Entry.valor), 0.0),
+            func.coalesce(func.sum(Entry.trip), 0.0),
+            func.count(Entry.id),
+        )
+        .filter(Entry.user_id == target.id, Entry.date >= since)
+        .one()
+    )
+    gasto_total = (
+        db.session.query(func.coalesce(func.sum(Gasto.valor), 0.0))
+        .filter(Gasto.user_id == target.id, Gasto.date >= since)
+        .scalar()
+    )
+    gross = float(entry_totals[0] or 0)
+    km = float(entry_totals[1] or 0)
+    entries_count = int(entry_totals[2] or 0)
+    gastos = float(gasto_total or 0)
+
+    goal = Goal.query.filter_by(user_id=target.id).first()
+    entries = (
+        Entry.query
+        .filter_by(user_id=target.id)
+        .order_by(Entry.date.desc(), Entry.id.desc())
+        .limit(12)
+        .all()
+    )
+    abastecimentos = (
+        Gasto.query
+        .filter_by(user_id=target.id)
+        .order_by(Gasto.date.desc(), Gasto.id.desc())
+        .limit(12)
+        .all()
+    )
+    tickets = (
+        SupportTicket.query
+        .filter_by(user_id=target.id)
+        .order_by(SupportTicket.updated_at.desc())
+        .limit(8)
+        .all()
+    )
+    maintenance = (
+        MaintenanceLog.query
+        .filter_by(user_id=target.id)
+        .order_by(MaintenanceLog.created_at.desc())
+        .limit(8)
+        .all()
+    )
+
+    return jsonify({
+        'ok': True,
+        'session': {
+            'mode': payload.get('support_mode') or 'support',
+            'read_only': not bool(payload.get('support_write')),
+            'write_allowed': bool(payload.get('support_write')),
+            'reason': payload.get('support_reason') or '',
+            'ticket_id': payload.get('support_ticket_id') or '',
+        },
+        'user': _support_user_summary(target),
+        'goal': goal.to_dict() if goal else {'meta_dia': 0.0, 'meta_semana': 0.0},
+        'stats_30d': {
+            'entries_count': entries_count,
+            'gross': gross,
+            'km': km,
+            'gastos': gastos,
+            'net': gross - gastos,
+            'ticket_avg': (gross / entries_count) if entries_count else 0.0,
+        },
+        'latest_entries': [entry.to_dict() for entry in entries],
+        'latest_gastos': [gasto.to_dict() for gasto in abastecimentos],
+        'latest_tickets': [ticket.to_dict() for ticket in tickets],
+        'latest_maintenance': [item.to_dict() for item in maintenance],
+    })
+
+
+@admin_bp.route('/api/admin/support-sessions/goal', methods=['PUT'])
+@jwt_required
+def admin_support_session_update_goal():
+    admin, target, _, err = _require_support_session(write=True)
+    if err:
+        return err
+
+    data = request.get_json(silent=True) or {}
+    try:
+        meta_dia = safe_float(data.get('meta_dia'), label='meta_dia')
+        meta_semana = safe_float(data.get('meta_semana'), label='meta_semana')
+    except ValueError as exc:
+        return jsonify({'error': str(exc)}), 400
+
+    goal = Goal.query.filter_by(user_id=target.id).first()
+    if not goal:
+        goal = Goal(user_id=target.id)
+        db.session.add(goal)
+    if 'meta_dia' in data:
+        goal.meta_dia = meta_dia
+    if 'meta_semana' in data:
+        goal.meta_semana = meta_semana
+    db.session.commit()
+    _log(admin, 'support_goal_update', target_id=target.id, detail=f'Metas editadas no espelho para {target.email}')
+    return jsonify({'ok': True, 'goal': goal.to_dict()})
+
+
+@admin_bp.route('/api/admin/support-sessions/entries', methods=['POST'])
+@jwt_required
+def admin_support_session_create_entry():
+    admin, target, _, err = _require_support_session(write=True)
+    if err:
+        return err
+
+    data = request.get_json(silent=True) or {}
+    try:
+        entry_date = date.fromisoformat(parse_date(data.get('date'), required=True, label='date'))
+        trip = safe_float(data.get('trip', 0), label='trip')
+        valor = safe_float(data.get('valor', 0), label='valor')
+    except ValueError as exc:
+        return jsonify({'error': str(exc)}), 400
+
+    entry = Entry(
+        user_id=target.id,
+        date=entry_date,
+        trip=trip,
+        valor=valor,
+        note=str(data.get('note') or '')[:300],
+    )
+    db.session.add(entry)
+    db.session.commit()
+    _log(admin, 'support_entry_create', target_id=target.id, detail=f'Entrada criada no espelho para {target.email}')
+    return jsonify({'ok': True, 'entry': entry.to_dict()}), 201
+
+
+@admin_bp.route('/api/admin/support-sessions/gastos', methods=['POST'])
+@jwt_required
+def admin_support_session_create_gasto():
+    admin, target, _, err = _require_support_session(write=True)
+    if err:
+        return err
+
+    data = request.get_json(silent=True) or {}
+    try:
+        gasto_date = date.fromisoformat(parse_date(data.get('date'), required=True, label='date'))
+        valor = safe_float(data.get('valor', 0), label='valor')
+        litros = safe_float(data.get('litros', 0), label='litros')
+        km = safe_float(data.get('km', 0), label='km')
+    except ValueError as exc:
+        return jsonify({'error': str(exc)}), 400
+
+    gasto = Gasto(
+        user_id=target.id,
+        date=gasto_date,
+        valor=valor,
+        litros=litros,
+        km_odometro=km,
+    )
+    db.session.add(gasto)
+    db.session.commit()
+    _log(admin, 'support_gasto_create', target_id=target.id, detail=f'Gasto criado no espelho para {target.email}')
+    return jsonify({'ok': True, 'gasto': gasto.to_dict()}), 201
 
 
 # ── Editar assinatura ──────────────────────────────────────────────────────────
