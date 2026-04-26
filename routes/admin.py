@@ -341,6 +341,31 @@ def _latest_production_build_summary():
         return {'status': 'unknown', 'message': 'Nao foi possivel consultar GitHub Actions'}
 
 
+def _configured_check(configured, ok_message, missing_message, degraded=False):
+    if configured:
+        return {'status': 'ok', 'message': ok_message}
+    return {'status': 'degraded' if degraded else 'error', 'message': missing_message}
+
+
+def _auth_secret_check():
+    insecure_fragments = ('dev-only', 'troque-esta-chave', 'not-for-production')
+    missing = []
+    insecure = []
+    for key in ('SECRET_KEY', 'JWT_SECRET_KEY'):
+        value = str(os.environ.get(key) or '').strip()
+        if not value:
+            missing.append(key)
+            continue
+        if len(value) < 32 or any(fragment in value for fragment in insecure_fragments):
+            insecure.append(key)
+
+    if missing:
+        return {'status': 'error', 'message': f'Segredo(s) ausente(s): {", ".join(missing)}'}
+    if insecure:
+        return {'status': 'error', 'message': f'Segredo(s) inseguro(s): {", ".join(insecure)}'}
+    return {'status': 'ok', 'message': 'SECRET_KEY e JWT_SECRET_KEY configurados com tamanho minimo'}
+
+
 def _github_api_request(url, github_token, method='GET', payload=None, timeout=15, max_redirects=1):
     data = None
     if payload is not None:
@@ -624,6 +649,11 @@ def admin_ops_summary():
     flags = _admin_feature_flags()
 
     total_users = _safe_metric('ops_total_users', 0, lambda: User.query.count())
+    push_tokens = _safe_metric(
+        'ops_push_tokens',
+        0,
+        lambda: User.query.filter(User.push_token != None, User.push_token != '').count(),
+    )
     new_24h = _safe_metric(
         'ops_new_24h',
         0,
@@ -643,6 +673,26 @@ def admin_ops_summary():
         'ops_expired_users',
         0,
         lambda: Subscription.query.filter_by(status='expired').count(),
+    )
+    lifetime_users = _safe_metric(
+        'ops_lifetime_users',
+        0,
+        lambda: Subscription.query.filter_by(status='lifetime').count(),
+    )
+    google_play_users = _safe_metric(
+        'ops_google_play_users',
+        0,
+        lambda: Subscription.query.filter(Subscription.billing_provider == 'google_play').count(),
+    )
+    mercado_pago_users = _safe_metric(
+        'ops_mercado_pago_users',
+        0,
+        lambda: Subscription.query.filter(
+            db.or_(
+                Subscription.billing_provider == 'mercado_pago',
+                Subscription.mp_subscription_id != None,
+            )
+        ).count(),
     )
     subscriptionless_users = _safe_metric(
         'ops_subscriptionless_users',
@@ -699,6 +749,32 @@ def admin_ops_summary():
         'repo': _github_repo(),
         'production_workflow': _release_target('production')['workflow'],
     }
+    auth_check = _auth_secret_check()
+    mercado_pago_check = _configured_check(
+        bool(os.environ.get('MP_ACCESS_TOKEN')),
+        'Mercado Pago configurado',
+        'MP_ACCESS_TOKEN ausente',
+        degraded=True,
+    )
+    google_play_credentials_configured = bool(
+        os.environ.get('GOOGLE_PLAY_SERVICE_ACCOUNT_JSON')
+        or os.environ.get('GOOGLE_PLAY_SERVICE_ACCOUNT_FILE')
+    )
+    google_play_skus_configured = bool(os.environ.get('GOOGLE_PLAY_SUBSCRIPTION_SKUS'))
+    google_play_check = _configured_check(
+        bool(os.environ.get('GOOGLE_PLAY_PACKAGE_NAME'))
+        and google_play_credentials_configured
+        and google_play_skus_configured,
+        'Google Play configurado',
+        'GOOGLE_PLAY_PACKAGE_NAME, credencial ou SKUs ausentes',
+        degraded=True,
+    )
+    email_check = _configured_check(
+        bool(os.environ.get('RESEND_API_KEY') or os.environ.get('BREVO_API_KEY') or os.environ.get('BRAVE_API_KEY')),
+        'Email transacional configurado',
+        'Provider de email sem chave API',
+        degraded=True,
+    )
 
     release = {
         'mode': 'play_store_aab',
@@ -707,6 +783,8 @@ def admin_ops_summary():
             _get_config('app_version', os.environ.get('APP_VERSION', '1.0.1')),
             '1.0.1',
         ),
+        'android_version_code': _safe_int(_get_config('android_version_code', os.environ.get('APP_ANDROID_VERSION_CODE', '5')), 5),
+        'next_android_version_code': _safe_int(_get_config('android_version_code', os.environ.get('APP_ANDROID_VERSION_CODE', '5')), 5) + 1,
         'expected_android_upload_sha1': _expected_android_upload_sha1(),
         'latest_build': _latest_production_build_summary(),
     }
@@ -718,6 +796,14 @@ def admin_ops_summary():
         alerts.append({'severity': 'high', 'title': 'Redis/Celery degradado', 'detail': redis_check['message']})
     if not github_config['configured']:
         alerts.append({'severity': 'high', 'title': 'GitHub Actions sem token', 'detail': 'Build AAB pelo painel nao pode ser disparado.'})
+    if auth_check['status'] != 'ok':
+        alerts.append({'severity': 'critical', 'title': 'Segredos de autenticacao incompletos', 'detail': auth_check['message']})
+    if mercado_pago_check['status'] != 'ok':
+        alerts.append({'severity': 'medium', 'title': 'Mercado Pago degradado', 'detail': mercado_pago_check['message']})
+    if google_play_check['status'] != 'ok':
+        alerts.append({'severity': 'medium', 'title': 'Google Play degradado', 'detail': google_play_check['message']})
+    if push_tokens <= 0:
+        alerts.append({'severity': 'medium', 'title': 'Push sem audiencia', 'detail': 'Nenhum usuario com push token ativo.'})
     if subscriptionless_users > 0:
         alerts.append({'severity': 'high', 'title': 'Usuarios sem assinatura', 'detail': f'{subscriptionless_users} usuario(s) sem registro em subscriptions.'})
     if support_open > 0:
@@ -735,6 +821,14 @@ def admin_ops_summary():
         'checks': {
             'database': db_check,
             'redis': redis_check,
+            'auth': auth_check,
+            'mercado_pago': mercado_pago_check,
+            'google_play': google_play_check,
+            'email': email_check,
+            'push': {
+                'status': 'ok' if push_tokens > 0 else 'degraded',
+                'message': f'{push_tokens} push token(s) ativo(s)' if push_tokens > 0 else 'Sem push tokens ativos',
+            },
             'github_actions': {
                 'status': 'ok' if github_config['configured'] else 'error',
                 'message': 'Token configurado' if github_config['configured'] else 'Token ausente',
@@ -750,6 +844,9 @@ def admin_ops_summary():
             'active_paid': active_paid,
             'trial': trial_users,
             'expired': expired_users,
+            'lifetime': lifetime_users,
+            'google_play': google_play_users,
+            'mercado_pago': mercado_pago_users,
         },
         'support': {
             'open': support_open,
@@ -822,20 +919,52 @@ def admin_list_users():
     status_f = request.args.get('status', '')
     plan_f   = request.args.get('plan', '')
     mp_id_f  = request.args.get('mp_id', '').strip()
+    admin_f  = request.args.get('admin', '').strip().lower()
 
     query = User.query.options(selectinload(User.subscription)).outerjoin(Subscription)
     if search:
-        query = query.filter(db.or_(User.email.ilike(f'%{search}%'), User.name.ilike(f'%{search}%')))
+        search_filters = [
+            User.email.ilike(f'%{search}%'),
+            User.name.ilike(f'%{search}%'),
+        ]
+        normalized_public_id = search.upper()
+        if normalized_public_id.startswith('MT-'):
+            public_id_number = normalized_public_id.replace('MT-', '', 1).strip()
+            if public_id_number.isdigit():
+                search_filters.append(User.id == int(public_id_number))
+        elif search.isdigit():
+            search_filters.append(User.id == int(search))
+        query = query.filter(db.or_(*search_filters))
     if mp_id_f:
         query = query.filter(Subscription.mp_subscription_id.ilike(f'%{mp_id_f}%'))
     if status_f:
         query = query.filter(Subscription.status == status_f)
     if plan_f:
         query = query.filter(Subscription.plan == plan_f)
+    if admin_f in ('1', 'true', 'yes', 'admin'):
+        query = query.filter(User.is_admin == True)
+    elif admin_f in ('0', 'false', 'no', 'user'):
+        query = query.filter(User.is_admin == False)
 
     query = query.order_by(User.created_at.desc())
     total = query.count()
     users = query.offset((page - 1) * per_page).limit(per_page).all()
+    user_ids = [u.id for u in users]
+    ticket_counts = {}
+    admin_action_counts = {}
+    if user_ids:
+        ticket_counts = dict(
+            db.session.query(SupportTicket.user_id, func.count(SupportTicket.id))
+            .filter(SupportTicket.user_id.in_(user_ids))
+            .group_by(SupportTicket.user_id)
+            .all()
+        )
+        admin_action_counts = dict(
+            db.session.query(AdminLog.target_id, func.count(AdminLog.id))
+            .filter(AdminLog.target_id.in_(user_ids))
+            .group_by(AdminLog.target_id)
+            .all()
+        )
 
     result = []
     for u in users:
@@ -844,6 +973,8 @@ def admin_list_users():
             'id': u.id, 'public_id': u.public_id, 'email': u.email,
             'name': u.name, 'is_admin': u.is_admin, 'push_token': bool(u.push_token),
             'created_at': u.created_at.isoformat() if u.created_at else None,
+            'tickets_count': int(ticket_counts.get(u.id, 0) or 0),
+            'admin_actions_count': int(admin_action_counts.get(u.id, 0) or 0),
             'subscription': {
                 'plan':       sub.plan       if sub else 'free',
                 'status':     sub.status     if sub else 'free',
@@ -866,6 +997,16 @@ def admin_user_detail(uid):
     if not u: return jsonify({'error': 'Usuário não encontrado'}), 404
 
     sub = u.subscription
+    latest_ticket = (
+        SupportTicket.query.filter_by(user_id=uid)
+        .order_by(SupportTicket.updated_at.desc())
+        .first()
+    )
+    latest_admin_action = (
+        AdminLog.query.filter_by(target_id=uid)
+        .order_by(AdminLog.created_at.desc())
+        .first()
+    )
     return jsonify({
         'id': u.id, 'public_id': u.public_id, 'email': u.email,
         'name': u.name, 'is_admin': u.is_admin, 'push_token': bool(u.push_token),
@@ -880,7 +1021,11 @@ def admin_user_detail(uid):
         'stats': {
             'entries': Entry.query.filter_by(user_id=uid).count(),
             'gastos':  Gasto.query.filter_by(user_id=uid).count(),
-        }
+            'tickets': SupportTicket.query.filter_by(user_id=uid).count(),
+            'admin_actions': AdminLog.query.filter_by(target_id=uid).count(),
+        },
+        'latest_ticket': latest_ticket.to_dict() if latest_ticket else None,
+        'latest_admin_action': latest_admin_action.to_dict() if latest_admin_action else None,
     })
 
 
@@ -1362,8 +1507,9 @@ def admin_get_config():
         'maintenance_mode':  _get_config('maintenance_mode', 'false').lower() == 'true',
         'maintenance_msg':   _get_config('maintenance_msg', 'App em manutenção. Voltamos em breve! 🔧'),
         'maintenance_eta':   _get_config('maintenance_eta', ''),
+        'latest_update_message_production': _get_config('latest_update_message_production', ''),
         'online_window_seconds': _safe_int(_get_config('online_window_seconds', os.environ.get('ONLINE_WINDOW_SECONDS', '300')), 300),
-        'trial_days':        _safe_int(os.environ.get('TRIAL_DAYS', '7'), 7),
+        'trial_days':        _safe_int(_get_config('trial_days', os.environ.get('TRIAL_DAYS', '7')), 7),
         'plan_price':        _safe_float(os.environ.get('PLAN_PRICE', '12.90'), 12.90),
         'plan_days':         _safe_int(os.environ.get('PLAN_DAYS', '30'), 30),
         'app_url':           os.environ.get('APP_URL', ''),
@@ -1382,7 +1528,17 @@ def admin_set_config():
     if err: return err
 
     data    = request.get_json() or {}
-    allowed = ['app_version', 'app_version_preview', 'min_version', 'maintenance_mode', 'maintenance_msg', 'maintenance_eta', 'online_window_seconds']
+    allowed = [
+        'app_version',
+        'app_version_preview',
+        'min_version',
+        'maintenance_mode',
+        'maintenance_msg',
+        'maintenance_eta',
+        'online_window_seconds',
+        'trial_days',
+        'latest_update_message_production',
+    ]
     changed = []
     for key in allowed:
         if key in data:
@@ -1394,6 +1550,19 @@ def admin_set_config():
                 if secs < 60 or secs > 3600:
                     return jsonify({'error': 'online_window_seconds deve estar entre 60 e 3600'}), 400
                 _set_config(key, secs)
+            elif key == 'trial_days':
+                try:
+                    days = int(data[key])
+                except Exception:
+                    return jsonify({'error': 'trial_days invalido'}), 400
+                if days < 1 or days > 30:
+                    return jsonify({'error': 'trial_days deve estar entre 1 e 30'}), 400
+                _set_config(key, days)
+            elif key == 'latest_update_message_production':
+                value = str(data[key] or '').strip()
+                if len(value) > 240:
+                    return jsonify({'error': 'latest_update_message_production deve ter ate 240 caracteres'}), 400
+                _set_config(key, value)
             else:
                 _set_config(key, data[key])
             changed.append(key)
@@ -1900,6 +2069,7 @@ def admin_export_users_csv():
     search         = request.args.get('search', '').strip()
     status_f       = request.args.get('status', '').strip()
     mp_id_f        = request.args.get('mp_id', '').strip()
+    admin_f        = request.args.get('admin', '').strip().lower()
     created_after  = request.args.get('created_after', '').strip()
     created_before = request.args.get('created_before', '').strip()
 
@@ -1912,11 +2082,26 @@ def admin_export_users_csv():
 
         q = User.query.outerjoin(Subscription)
         if search:
-            q = q.filter(db.or_(User.email.ilike(f'%{search}%'), User.name.ilike(f'%{search}%')))
+            search_filters = [
+                User.email.ilike(f'%{search}%'),
+                User.name.ilike(f'%{search}%'),
+            ]
+            normalized_public_id = search.upper()
+            if normalized_public_id.startswith('MT-'):
+                public_id_number = normalized_public_id.replace('MT-', '', 1).strip()
+                if public_id_number.isdigit():
+                    search_filters.append(User.id == int(public_id_number))
+            elif search.isdigit():
+                search_filters.append(User.id == int(search))
+            q = q.filter(db.or_(*search_filters))
         if status_f:
             q = q.filter(Subscription.status == status_f)
         if mp_id_f:
             q = q.filter(Subscription.mp_subscription_id.ilike(f'%{mp_id_f}%'))
+        if admin_f in ('1', 'true', 'yes', 'admin'):
+            q = q.filter(User.is_admin == True)
+        elif admin_f in ('0', 'false', 'no', 'user'):
+            q = q.filter(User.is_admin == False)
         if created_after:
             q = q.filter(User.created_at >= created_after)
         if created_before:

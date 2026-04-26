@@ -207,6 +207,17 @@ from auth import current_token_payload, current_user, jwt_required, make_token, 
 from datetime import datetime, timedelta, timezone
 
 
+def _configured_trial_days():
+    try:
+        from models import AppConfig
+
+        row = db.session.get(AppConfig, 'trial_days')
+        days = int(row.value if row and row.value else TRIAL_DAYS)
+    except Exception:
+        days = TRIAL_DAYS
+    return max(1, min(days, 30))
+
+
 # ── Rate limiting via Redis (sliding window) ─────────────────────────────────
 # Muito mais eficiente que a tabela SQL anterior: sem escrita de disco por
 # request e sem crescimento indefinido da tabela rate_limits.
@@ -643,7 +654,7 @@ def _ensure_response_subscription(user):
 
 
 def _trial_expiry_from_now():
-    return datetime.now(timezone.utc) + timedelta(days=TRIAL_DAYS)
+    return datetime.now(timezone.utc) + timedelta(days=_configured_trial_days())
 
 
 def _grant_trial_subscription(sub, expiry_date):
@@ -679,6 +690,7 @@ def _grant_recent_accounts_trial():
     )
     changed_count = 0
     expiry_date = _trial_expiry_from_now()
+    trial_days = _configured_trial_days()
 
     for user in users:
         sub = (
@@ -703,7 +715,7 @@ def _grant_recent_accounts_trial():
 
     if changed_count:
         db.session.commit()
-        app.logger.info('[startup] trial de %s dias aplicado a %s contas recentes', TRIAL_DAYS, changed_count)
+        app.logger.info('[startup] trial de %s dias aplicado a %s contas recentes', trial_days, changed_count)
     return changed_count
 
 
@@ -1163,7 +1175,7 @@ def google_login():
         if not device_id or device_already_used:
             sub = Subscription(user_id=user.id, plan='free', status='free')
         else:
-            trial_end = datetime.now(timezone.utc) + timedelta(days=TRIAL_DAYS)
+            trial_end = datetime.now(timezone.utc) + timedelta(days=_configured_trial_days())
             sub = Subscription(
                 user_id=user.id,
                 plan='pro',
