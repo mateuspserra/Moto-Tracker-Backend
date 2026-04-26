@@ -81,7 +81,7 @@ class AdminPrivacyTestCase(unittest.TestCase):
             token = make_token(self.admin_id, is_admin=True)
         return {'Authorization': f'Bearer {token}'}
 
-    def test_admin_user_detail_masks_mercado_pago_email(self):
+    def test_admin_user_detail_does_not_expose_payment_provider_fields(self):
         response = self.client.get(
             f'/api/admin/users/{self.user_id}',
             headers=self._auth_headers(),
@@ -89,7 +89,8 @@ class AdminPrivacyTestCase(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200)
         payload = response.get_json()
-        self.assertEqual(payload['subscription']['mp_email'], 'pa***@example.com')
+        self.assertNotIn('mp_email', payload['subscription'])
+        self.assertNotIn('mp_id', payload['subscription'])
         self.assertEqual(payload['stats']['tickets'], 1)
         self.assertEqual(payload['stats']['admin_actions'], 1)
         self.assertEqual(payload['latest_ticket']['subject'], 'Ajuda no app')
@@ -149,7 +150,9 @@ class AdminPrivacyTestCase(unittest.TestCase):
         self.assertEqual(users_csv.status_code, 200)
         users_body = users_csv.get_data(as_text=True)
         self.assertNotIn('payer@example.com', users_body)
-        self.assertIn('pa***@example.com', users_body)
+        self.assertNotIn('pa***@example.com', users_body)
+        self.assertNotIn('MP ID', users_body)
+        self.assertNotIn('MP Email', users_body)
 
         logs_csv = self.client.get(
             '/api/admin/export/logs',
@@ -160,6 +163,21 @@ class AdminPrivacyTestCase(unittest.TestCase):
         self.assertNotIn('203.0.113.25', logs_body)
         self.assertIn('203.0.x.x', logs_body)
         self.assertNotIn('user@example.com', logs_body)
+
+    def test_trial_discount_alerts_accepts_extended_window(self):
+        response = self.client.get(
+            '/api/admin/trial-discount-alerts?days=90',
+            headers=self._auth_headers(),
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()['days_window'], 90)
+
+        fallback = self.client.get(
+            '/api/admin/trial-discount-alerts?days=invalid',
+            headers=self._auth_headers(),
+        )
+        self.assertEqual(fallback.status_code, 200)
+        self.assertEqual(fallback.get_json()['days_window'], 30)
 
 
 if __name__ == '__main__':

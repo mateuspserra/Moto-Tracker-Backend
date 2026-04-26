@@ -193,11 +193,11 @@ class AdminReleaseWorkflowRoutingTestCase(unittest.TestCase):
         self.assertIn('android_version_code', payload['release'])
         self.assertIn('next_android_version_code', payload['release'])
         self.assertIn('auth', payload['checks'])
-        self.assertIn('mercado_pago', payload['checks'])
+        self.assertNotIn('mercado_pago', payload['checks'])
         self.assertIn('google_play', payload['checks'])
         self.assertIn('push', payload['checks'])
         self.assertIn('google_play', payload['subscriptions'])
-        self.assertIn('mercado_pago', payload['subscriptions'])
+        self.assertNotIn('mercado_pago', payload['subscriptions'])
         self.assertFalse(payload['security']['impersonation_enabled'])
 
     def test_impersonation_is_disabled_by_default(self):

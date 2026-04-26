@@ -684,16 +684,6 @@ def admin_ops_summary():
         0,
         lambda: Subscription.query.filter(Subscription.billing_provider == 'google_play').count(),
     )
-    mercado_pago_users = _safe_metric(
-        'ops_mercado_pago_users',
-        0,
-        lambda: Subscription.query.filter(
-            db.or_(
-                Subscription.billing_provider == 'mercado_pago',
-                Subscription.mp_subscription_id != None,
-            )
-        ).count(),
-    )
     subscriptionless_users = _safe_metric(
         'ops_subscriptionless_users',
         0,
@@ -750,12 +740,6 @@ def admin_ops_summary():
         'production_workflow': _release_target('production')['workflow'],
     }
     auth_check = _auth_secret_check()
-    mercado_pago_check = _configured_check(
-        bool(os.environ.get('MP_ACCESS_TOKEN')),
-        'Mercado Pago configurado',
-        'MP_ACCESS_TOKEN ausente',
-        degraded=True,
-    )
     google_play_credentials_configured = bool(
         os.environ.get('GOOGLE_PLAY_SERVICE_ACCOUNT_JSON')
         or os.environ.get('GOOGLE_PLAY_SERVICE_ACCOUNT_FILE')
@@ -798,8 +782,6 @@ def admin_ops_summary():
         alerts.append({'severity': 'high', 'title': 'GitHub Actions sem token', 'detail': 'Build AAB pelo painel nao pode ser disparado.'})
     if auth_check['status'] != 'ok':
         alerts.append({'severity': 'critical', 'title': 'Segredos de autenticacao incompletos', 'detail': auth_check['message']})
-    if mercado_pago_check['status'] != 'ok':
-        alerts.append({'severity': 'medium', 'title': 'Mercado Pago degradado', 'detail': mercado_pago_check['message']})
     if google_play_check['status'] != 'ok':
         alerts.append({'severity': 'medium', 'title': 'Google Play degradado', 'detail': google_play_check['message']})
     if push_tokens <= 0:
@@ -822,7 +804,6 @@ def admin_ops_summary():
             'database': db_check,
             'redis': redis_check,
             'auth': auth_check,
-            'mercado_pago': mercado_pago_check,
             'google_play': google_play_check,
             'email': email_check,
             'push': {
@@ -846,7 +827,6 @@ def admin_ops_summary():
             'expired': expired_users,
             'lifetime': lifetime_users,
             'google_play': google_play_users,
-            'mercado_pago': mercado_pago_users,
         },
         'support': {
             'open': support_open,
@@ -918,7 +898,6 @@ def admin_list_users():
     search   = request.args.get('search', '').strip()
     status_f = request.args.get('status', '')
     plan_f   = request.args.get('plan', '')
-    mp_id_f  = request.args.get('mp_id', '').strip()
     admin_f  = request.args.get('admin', '').strip().lower()
 
     query = User.query.options(selectinload(User.subscription)).outerjoin(Subscription)
@@ -935,8 +914,6 @@ def admin_list_users():
         elif search.isdigit():
             search_filters.append(User.id == int(search))
         query = query.filter(db.or_(*search_filters))
-    if mp_id_f:
-        query = query.filter(Subscription.mp_subscription_id.ilike(f'%{mp_id_f}%'))
     if status_f:
         query = query.filter(Subscription.status == status_f)
     if plan_f:
@@ -979,7 +956,6 @@ def admin_list_users():
                 'plan':       sub.plan       if sub else 'free',
                 'status':     sub.status     if sub else 'free',
                 'expires_at': sub.expiry_date.isoformat() if sub and sub.expiry_date else None,
-                'mp_id':      sub.mp_subscription_id if sub else None,
             }
         })
 
@@ -1015,8 +991,6 @@ def admin_user_detail(uid):
             'plan':     sub.plan     if sub else 'free',
             'status':   sub.status   if sub else 'free',
             'expires_at': sub.expiry_date.isoformat() if sub and sub.expiry_date else None,
-            'mp_id':    sub.mp_subscription_id if sub else None,
-            'mp_email': _mask_email(sub.mp_payer_email) if sub else None,
         },
         'stats': {
             'entries': Entry.query.filter_by(user_id=uid).count(),
@@ -1513,8 +1487,6 @@ def admin_get_config():
         'plan_price':        _safe_float(os.environ.get('PLAN_PRICE', '12.90'), 12.90),
         'plan_days':         _safe_int(os.environ.get('PLAN_DAYS', '30'), 30),
         'app_url':           os.environ.get('APP_URL', ''),
-        'mp_sandbox':        os.environ.get('MP_SANDBOX', 'false').lower() == 'true',
-        'mp_configured':     bool(os.environ.get('MP_ACCESS_TOKEN', '')),
         'email_provider':    email_provider,
         'email_configured':  email_configured,
         'resend_configured': bool(os.environ.get('RESEND_API_KEY', '')),
@@ -2068,7 +2040,6 @@ def admin_export_users_csv():
 
     search         = request.args.get('search', '').strip()
     status_f       = request.args.get('status', '').strip()
-    mp_id_f        = request.args.get('mp_id', '').strip()
     admin_f        = request.args.get('admin', '').strip().lower()
     created_after  = request.args.get('created_after', '').strip()
     created_before = request.args.get('created_before', '').strip()
@@ -2077,7 +2048,7 @@ def admin_export_users_csv():
     def generate():
         output = io.StringIO()
         writer = csv.writer(output, quoting=csv.QUOTE_ALL)
-        writer.writerow(['ID', 'Email', 'Nome', 'Plano', 'Status', 'Expira', 'Cadastro', 'Push Token', 'MP ID', 'MP Email'])
+        writer.writerow(['ID', 'Email', 'Nome', 'Plano', 'Status', 'Expira', 'Cadastro', 'Push Token'])
         yield output.getvalue(); output.truncate(0); output.seek(0)
 
         q = User.query.outerjoin(Subscription)
@@ -2096,8 +2067,6 @@ def admin_export_users_csv():
             q = q.filter(db.or_(*search_filters))
         if status_f:
             q = q.filter(Subscription.status == status_f)
-        if mp_id_f:
-            q = q.filter(Subscription.mp_subscription_id.ilike(f'%{mp_id_f}%'))
         if admin_f in ('1', 'true', 'yes', 'admin'):
             q = q.filter(User.is_admin == True)
         elif admin_f in ('0', 'false', 'no', 'user'):
@@ -2117,8 +2086,6 @@ def admin_export_users_csv():
                 sub.expiry_date.strftime('%d/%m/%Y') if sub and sub.expiry_date else '',
                 u.created_at.strftime('%d/%m/%Y')    if u.created_at else '',
                 'Sim' if u.push_token else 'Nao',
-                sub.mp_subscription_id or '' if sub else '',
-                _mask_email(sub.mp_payer_email) if sub else '',
             ])
             yield output.getvalue(); output.truncate(0); output.seek(0)
 
@@ -2361,8 +2328,8 @@ def admin_trial_discount_alerts():
     _, err = _require_admin()
     if err: return err
 
-    days = int(request.args.get('days', 3))
-    days = min(max(days, 1), 30)
+    days = _safe_int(request.args.get('days', 30), 30)
+    days = min(max(days, 1), 365)
     now = datetime.now(timezone.utc)
     soon_limit = now + timedelta(days=days)
 
