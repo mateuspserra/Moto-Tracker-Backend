@@ -109,6 +109,29 @@ journalctl -u mototracker-db-backup.service -n 80 --no-pager
 rclone lsf nome-do-remote:mototracker-db-backups --recursive | tail
 ```
 
+## Alternativa off-VM via GitHub Actions
+
+O workflow `.github/workflows/vm-db-backup.yml` tambem esta pronto. Ele:
+
+1. entra na VM por SSH;
+2. executa `scripts/backup_mototracker_db.sh`;
+3. baixa o dump mais recente;
+4. criptografa com `BACKUP_ENCRYPTION_PASSPHRASE`;
+5. salva artifact criptografado por 30 dias.
+
+Para ativar, cadastre estes secrets no repo `Moto-Tracker-Backend`:
+
+```text
+VM_HOST=mateusserradev.ddns.net
+VM_SSH_USER=root
+VM_SSH_PRIVATE_KEY=<chave privada SSH autorizada na VM>
+BACKUP_ENCRYPTION_PASSPHRASE=<frase forte guardada fora da VM>
+```
+
+Recomendado: gerar uma chave SSH exclusiva para o workflow e colocar apenas a chave publica em `/root/.ssh/authorized_keys` da VM.
+
+Esse caminho nao substitui object storage, mas cria uma segunda copia off-VM sem depender da VM sobreviver para listar backups antigos.
+
 ## Restaurar backup local
 
 Escolha um dump:

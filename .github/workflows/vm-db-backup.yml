@@ -1,0 +1,65 @@
+name: VM Database Backup
+
+on:
+  schedule:
+    - cron: "37 */6 * * *"
+  workflow_dispatch:
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Validate required secrets
+        run: |
+          test -n "${{ secrets.VM_HOST }}"
+          test -n "${{ secrets.VM_SSH_USER }}"
+          test -n "${{ secrets.VM_SSH_PRIVATE_KEY }}"
+          test -n "${{ secrets.BACKUP_ENCRYPTION_PASSPHRASE }}"
+
+      - name: Configure SSH
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "${{ secrets.VM_SSH_PRIVATE_KEY }}" > ~/.ssh/mototracker_vm_key
+          chmod 600 ~/.ssh/mototracker_vm_key
+          ssh-keyscan -H "${{ secrets.VM_HOST }}" >> ~/.ssh/known_hosts
+
+      - name: Run backup on VM
+        run: |
+          ssh -i ~/.ssh/mototracker_vm_key "${{ secrets.VM_SSH_USER }}@${{ secrets.VM_HOST }}" \
+            'cd /opt/mototracker && bash scripts/backup_mototracker_db.sh && ls -t backups/mototracker_*.dump | head -n 1' \
+            > latest-backup-path.txt
+          cat latest-backup-path.txt
+
+      - name: Download latest backup
+        run: |
+          remote_path="$(cat latest-backup-path.txt)"
+          backup_name="$(basename "$remote_path")"
+          scp -i ~/.ssh/mototracker_vm_key \
+            "${{ secrets.VM_SSH_USER }}@${{ secrets.VM_HOST }}:/opt/mototracker/${remote_path}" \
+            "$backup_name"
+          scp -i ~/.ssh/mototracker_vm_key \
+            "${{ secrets.VM_SSH_USER }}@${{ secrets.VM_HOST }}:/opt/mototracker/${remote_path}.sha256" \
+            "$backup_name.sha256"
+          echo "BACKUP_NAME=$backup_name" >> "$GITHUB_ENV"
+
+      - name: Encrypt backup artifact
+        run: |
+          openssl enc -aes-256-cbc -salt -pbkdf2 -iter 200000 \
+            -pass env:BACKUP_ENCRYPTION_PASSPHRASE \
+            -in "$BACKUP_NAME" \
+            -out "$BACKUP_NAME.enc"
+          sha256sum "$BACKUP_NAME.enc" > "$BACKUP_NAME.enc.sha256"
+          rm -f "$BACKUP_NAME"
+        env:
+          BACKUP_ENCRYPTION_PASSPHRASE: ${{ secrets.BACKUP_ENCRYPTION_PASSPHRASE }}
+
+      - name: Upload encrypted backup
+        uses: actions/upload-artifact@v4
+        with:
+          name: mototracker-db-${{ github.run_id }}
+          path: |
+            *.dump.enc
+            *.dump.enc.sha256
+            *.dump.sha256
+          retention-days: 30
