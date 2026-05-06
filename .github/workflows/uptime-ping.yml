@@ -5,13 +5,16 @@ on:
     - cron: '*/10 * * * *'
   workflow_dispatch:
 
+env:
+  MOTOTRACKER_BASE_URL: https://mateusserradev.ddns.net
+
 jobs:
   ping:
     runs-on: ubuntu-latest
     steps:
-      - name: Ping Backend Health
+      - name: Check Backend Health
         run: |
-          response=$(curl -s -o /dev/null -w "%{http_code}" https://mototrackerandroid.up.railway.app/health)
+          response=$(curl -s -o /dev/null -w "%{http_code}" "$MOTOTRACKER_BASE_URL/health")
           if [ "$response" = "200" ]; then
             echo "Backend online (HTTP $response)"
           else
@@ -19,9 +22,9 @@ jobs:
             exit 1
           fi
 
-      - name: Ping API Readiness
+      - name: Check API Readiness
         run: |
-          response=$(curl -s -o /dev/null -w "%{http_code}" https://mototrackerandroid.up.railway.app/api/readiness)
+          response=$(curl -s -o /dev/null -w "%{http_code}" "$MOTOTRACKER_BASE_URL/api/readiness")
           if [ "$response" = "200" ]; then
             echo "API pronta (HTTP $response)"
           else
@@ -31,7 +34,7 @@ jobs:
 
       - name: Trigger Inline Expiry Sweep
         run: |
-          response=$(curl -s -o /dev/null -w "%{http_code}" https://mototrackerandroid.up.railway.app/api/ops/inline-expiry-sweep)
+          response=$(curl -s -o /dev/null -w "%{http_code}" "$MOTOTRACKER_BASE_URL/api/ops/inline-expiry-sweep")
           if [ "$response" = "200" ]; then
             echo "Sweep inline verificado (HTTP $response)"
           else

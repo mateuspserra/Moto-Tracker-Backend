@@ -4,8 +4,10 @@ __pycache__/
 .pytest_cache/
 pytest-cache-files-*/
 .env
+.env.vultr
 *.db
 *.sqlite3
 .venv/
 venv/
 instance/
+backups/

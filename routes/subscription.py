@@ -48,7 +48,7 @@ def plan_price():        return float(cfg('PLAN_PRICE', '12.90'))
 def plan_days():         return int(cfg('PLAN_DAYS', '30'))
 def app_url():           return cfg('APP_URL', 'http://localhost:5000').rstrip('/')
 def is_sandbox():        return cfg('MP_SANDBOX', 'false').lower() == 'true'
-def is_production():     return bool(cfg('RAILWAY_ENVIRONMENT') or cfg('FLASK_ENV') == 'production')
+def is_production():     return bool(cfg('APP_ENV') == 'production' or cfg('FLASK_ENV') == 'production')
 
 def mp_headers():
     return {

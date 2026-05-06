@@ -25,7 +25,7 @@ def init_sentry(app):
         return
     
     environment = 'production' if (
-        os.environ.get('RAILWAY_ENVIRONMENT')
+        os.environ.get('APP_ENV') == 'production'
         or os.environ.get('FLASK_ENV') == 'production'
     ) else 'development'
     
@@ -48,8 +48,7 @@ def init_sentry(app):
         
         # Release (versão do app)
         release=(
-            os.environ.get('RAILWAY_GIT_COMMIT_SHA')
-            or os.environ.get('RAILWAY_GIT_COMMIT_HASH')
+            os.environ.get('GIT_COMMIT_SHA')
             or os.environ.get('GIT_COMMIT')
             or 'unknown'
         ),

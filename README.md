@@ -8,7 +8,7 @@ API REST para o aplicativo MotoTracker - controle de corridas e manutenções pa
 - **Database:** PostgreSQL (via SQLAlchemy)
 - **Cache/Queue:** Redis + Celery
 - **Auth:** JWT
-- **Deploy:** Railway
+- **Deploy:** VM Vultr com Docker Compose + Nginx
 - **Monitoring:** logs da aplicacao; a integracao com Sentry existe no repositorio, mas o backend esta com ela desativada no estado atual
 - **Tests:** pytest
 
@@ -80,8 +80,8 @@ Backup automático diário via GitHub Actions:
 | Ambiente | Branch | URL |
 |----------|--------|-----|
 | Development | local | `http://localhost:5000` |
-| Preview / Staging | `develop` | `https://mototracker-api-staging.onrender.com` |
-| Production | `main` | `https://mototrackerandroid.up.railway.app` |
+| Preview / Staging | `develop` | historico/desativado |
+| Production | `main` | `https://mateusserradev.ddns.net` |
 
 ## 📚 Documentação da API
 
@@ -140,13 +140,13 @@ Cria nova entrada.
 
 ## 🚀 Deploy
 
-### Railway
+### VM Vultr
 
-1. Conectar o repositório no Railway
-2. Criar os serviços `web`, `worker` e `beat` a partir do mesmo repo
-3. Usar os arquivos `/railway.web.toml`, `/railway.worker.toml` e `/railway.beat.toml`
-4. Configurar as variáveis de ambiente compartilhadas
-5. Habilitar deploy automático no push para `main`
+1. Configurar a VM com Docker, Docker Compose e Nginx.
+2. Criar o arquivo `.env.vultr` a partir de `.env.vultr.example`.
+3. Subir `db`, `redis`, `web`, `worker` e `beat` com `docker compose -f docker-compose.vultr.yml up -d --build`.
+4. Publicar a API via Nginx/HTTPS em `https://mateusserradev.ddns.net`.
+5. Validar `/health`, `/api/readiness` e os fluxos do app/painel.
 
 ### Variáveis de Ambiente Obrigatórias
 
@@ -158,7 +158,7 @@ JWT_SECRET_KEY=...
 JWT_SECRET_KEY_PREVIOUS=...  # opcional durante rotação/migração de segredo
 ADMIN_EMAIL=...
 FLASK_ENV=production
-RAILWAY_ENVIRONMENT=production
+APP_ENV=production
 ```
 
 Para recursos do painel que disparam GitHub Actions, configure um destes tokens:
@@ -187,7 +187,7 @@ GITHUB_REPO=mateuspserra/frontend
 
 ## Modo econômico (apenas `web`)
 
-Se o plano do Railway não permitir criar `worker` e `beat`, o backend pode operar
+Se a VM for operada com menos recursos, o backend pode funcionar temporariamente
 com apenas o serviço `web` usando estas variáveis:
 
 ```env

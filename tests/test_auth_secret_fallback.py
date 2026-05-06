@@ -104,7 +104,7 @@ class JwtSecretFallbackTestCase(unittest.TestCase):
         with patch.dict(
             os.environ,
             {
-                'RAILWAY_ENVIRONMENT': 'production',
+                'APP_ENV': 'production',
                 'FLASK_ENV': 'production',
                 'ADMIN_BYPASS_AUTH': '',
             },
@@ -116,7 +116,7 @@ class JwtSecretFallbackTestCase(unittest.TestCase):
         with patch.dict(
             os.environ,
             {
-                'RAILWAY_ENVIRONMENT': '',
+                'APP_ENV': 'development',
                 'FLASK_ENV': 'development',
                 'ADMIN_BYPASS_AUTH': '',
             },
@@ -128,7 +128,7 @@ class JwtSecretFallbackTestCase(unittest.TestCase):
         with patch.dict(
             os.environ,
             {
-                'RAILWAY_ENVIRONMENT': 'production',
+                'APP_ENV': 'production',
                 'FLASK_ENV': 'production',
                 'ADMIN_BYPASS_AUTH': '',
             },
@@ -141,7 +141,7 @@ class JwtSecretFallbackTestCase(unittest.TestCase):
         with patch.dict(
             os.environ,
             {
-                'RAILWAY_ENVIRONMENT': 'production',
+                'APP_ENV': 'production',
                 'FLASK_ENV': 'production',
                 'ADMIN_BYPASS_AUTH': '',
             },
@@ -154,7 +154,7 @@ class JwtSecretFallbackTestCase(unittest.TestCase):
         with patch.dict(
             os.environ,
             {
-                'RAILWAY_ENVIRONMENT': '',
+                'APP_ENV': 'development',
                 'FLASK_ENV': 'development',
                 'ADMIN_BYPASS_AUTH': 'true',
             },

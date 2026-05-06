@@ -44,7 +44,7 @@ def _admin_bypass_auth_enabled() -> bool:
         return False
 
     is_production = bool(
-        os.environ.get("RAILWAY_ENVIRONMENT")
+        os.environ.get("APP_ENV") == "production"
         or os.environ.get("FLASK_ENV") == "production"
     )
     # Bypass administrativo nunca e permitido em producao.

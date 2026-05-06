@@ -1,0 +1,15 @@
+.git
+.github
+.venv
+venv
+__pycache__
+.pytest_cache
+pytest-cache-files-*
+*.pyc
+*.pyo
+*.db
+*.sqlite3
+.env
+.env.vultr
+backups
+htmlcov

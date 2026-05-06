@@ -45,7 +45,7 @@ if init_sentry:
 _PROCESS_ROLE = (os.environ.get('APP_PROCESS_ROLE') or 'web').strip().lower()
 _IS_WORKER_PROCESS = _PROCESS_ROLE == 'worker'
 _IS_PRODUCTION = bool(
-    os.environ.get('RAILWAY_ENVIRONMENT')
+    os.environ.get('APP_ENV') == 'production'
     or os.environ.get('FLASK_ENV') == 'production'
 )
 _INLINE_BACKGROUND_JOBS = os.environ.get('INLINE_BACKGROUND_JOBS', '').lower() == 'true'
@@ -76,11 +76,10 @@ if not _JWT_SECRET or _JWT_SECRET == 'jwt-troque-em-producao':
 app.secret_key = _SECRET_KEY
 
 # ── CORS ─────────────────────────────────────────────────────────────────────
-# Origens permitidas: admin panel Vercel + app Android (capacitor/expo)
+# Origens permitidas: VM + app Android (capacitor/expo)
 # Para adicionar uma nova origem, inclua na lista abaixo.
 _CORS_ORIGINS = [
-    "https://mototrackeradminpanel.vercel.app",  # admin panel
-    "https://waitlistmototracker.vercel.app",  # site da waitlist
+    "https://mateusserradev.ddns.net",  # painel/site na VM
     "capacitor://localhost",       # Android Capacitor
     "http://localhost",            # Expo dev client
     "http://localhost:8081",       # Metro bundler
@@ -115,7 +114,7 @@ def handle_unexpected_error(exc):
     app.logger.exception('[api] erro inesperado path=%s method=%s', request.path, request.method)
     return jsonify({'error': 'Erro no servidor. Tente novamente em instantes.'}), 500
 
-# ── Proxy fix (Railway / reverse proxy) ───────────────────────────────────────
+# ── Proxy fix (Nginx / reverse proxy) ─────────────────────────────────────────
 from werkzeug.middleware.proxy_fix import ProxyFix
 app.wsgi_app = ProxyFix(app.wsgi_app, x_proto=1, x_host=1)
 
@@ -273,7 +272,7 @@ def _should_fail_closed_rate_limit() -> bool:
     return bool(
         not app.config.get('TESTING')
         and (
-            os.environ.get('RAILWAY_ENVIRONMENT')
+            os.environ.get('APP_ENV') == 'production'
             or os.environ.get('FLASK_ENV') == 'production'
         )
     )
