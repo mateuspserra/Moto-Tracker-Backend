@@ -11,3 +11,5 @@ pytest-cache-files-*/
 venv/
 instance/
 backups/
+.privado/
+.privado/**
