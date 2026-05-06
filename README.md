@@ -58,6 +58,14 @@ pytest tests/ --cov=. --cov-report=html
 pytest tests/test_auth.py -v
 ```
 
+## Operacao da VM
+
+Runbooks atuais da stack:
+
+- [Stack atual](docs/operations/STACK_ATUAL.md)
+- [Redeploy mensal para nova VM](docs/operations/REDEPLOY_NOVA_VM.md)
+- [Backup e recuperacao do banco](docs/operations/BACKUP_E_RECUPERACAO.md)
+
 ## 📊 Monitoramento
 
 ### Sentry

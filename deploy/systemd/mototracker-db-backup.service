@@ -1,0 +1,13 @@
+[Unit]
+Description=Moto Tracker PostgreSQL backup
+Wants=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/mototracker
+EnvironmentFile=-/opt/mototracker-backup.env
+ExecStart=/bin/bash /opt/mototracker/scripts/backup_mototracker_db.sh
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7

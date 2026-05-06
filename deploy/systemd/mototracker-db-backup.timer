@@ -1,0 +1,11 @@
+[Unit]
+Description=Run Moto Tracker PostgreSQL backup every 4 hours
+
+[Timer]
+OnCalendar=*-*-* 00,04,08,12,16,20:17:00
+RandomizedDelaySec=900
+Persistent=true
+Unit=mototracker-db-backup.service
+
+[Install]
+WantedBy=timers.target
