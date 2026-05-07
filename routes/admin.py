@@ -401,6 +401,10 @@ def _expected_android_upload_sha1():
     ).strip()
 
 
+def _expected_android_upload_sha256():
+    return str(os.environ.get('EXPECTED_ANDROID_UPLOAD_SHA256', '') or '').strip()
+
+
 def _admin_feature_flags():
     impersonation_enabled = str(
         os.environ.get('ADMIN_ENABLE_IMPERSONATION', '')
@@ -897,6 +901,7 @@ def admin_ops_summary():
         'android_version_code': _safe_int(_get_config('android_version_code', os.environ.get('APP_ANDROID_VERSION_CODE', '5')), 5),
         'next_android_version_code': _safe_int(_get_config('android_version_code', os.environ.get('APP_ANDROID_VERSION_CODE', '5')), 5) + 1,
         'expected_android_upload_sha1': _expected_android_upload_sha1(),
+        'expected_android_upload_sha256': _expected_android_upload_sha256(),
         'latest_build': _latest_production_build_summary(),
     }
 

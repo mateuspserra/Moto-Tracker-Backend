@@ -190,6 +190,7 @@ class AdminReleaseWorkflowRoutingTestCase(unittest.TestCase):
             payload['release']['expected_android_upload_sha1'],
             '34:DD:84:FE:CE:56:E4:A4:42:F9:9B:D1:A7:FE:9C:96:7A:69:99:A9',
         )
+        self.assertIn('expected_android_upload_sha256', payload['release'])
         self.assertIn('android_version_code', payload['release'])
         self.assertIn('next_android_version_code', payload['release'])
         self.assertIn('auth', payload['checks'])
